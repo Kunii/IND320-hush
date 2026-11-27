@@ -5,7 +5,6 @@ Course project in **IND320** at NMBU. The repository holds four assignments
 Streamlit app that presents the results.
 
 **Streamlit app:** <https://ind320-hush.streamlit.app>
-**CA2 snapshot app:** <https://ind320-hush-p2.streamlit.app>
 
 ## Project parts
 
@@ -17,9 +16,7 @@ Streamlit app that presents the results.
 | CA4 | Exchange rates, forecasting, map and theming | `notebooks/CA4/Proj-P4.ipynb` | `docs/CA4/task.md` |
 
 Every notebook is committed executed, next to a self-contained HTML export of
-the same run, which is the file handed in. CA3 and CA4 also keep the jupytext
-source (`.py`), so the notebook can be regenerated and the analysis can be run
-as a plain script.
+the same run.
 
 ## Repository layout
 
@@ -39,11 +36,7 @@ as a plain script.
 │   │   └── crs.md                 # the three coordinate reference systems
 │   └── CA4/                       # assignment text
 │
-├── notebooks/
-│   ├── CA1/Proj-P1.ipynb|.html
-│   ├── CA2/Proj-P2.ipynb|.html
-│   ├── CA3/Proj-P3.ipynb|.html|.py, precompute_weather.py
-│   └── CA4/Proj-P4.ipynb|.html|.py
+├── notebooks/                     # Project notebook hand-ins
 │
 ├── scripts/                       # rebuild the committed data snapshots
 │   ├── build_geojson.py           #   NVE shapefiles -> data/precomputed/geojson
@@ -122,7 +115,7 @@ Notebooks are generated from their `.py` source with jupytext:
 uv run jupytext --to ipynb notebooks/CA4/Proj-P4.py
 ```
 
-MongoDB and ENTSO-E credentials are read through `src/utils/env.py`: from
+Credentials (eg. MongoDB and ENTSO-E) are read through `src/utils/env.py`: from
 `.secrets/secrets.toml` locally, or from the app's secrets settings when
 deployed. They are never committed.
 
