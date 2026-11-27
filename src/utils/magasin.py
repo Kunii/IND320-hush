@@ -58,6 +58,16 @@ REQUIRED_COLUMNS = (
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PARQUET_CACHE = REPO_ROOT / "data" / "cache" / "magasinstatistikk.parquet"
 
+# Committed full-history snapshot: the local cache above can be stale, and the
+# live endpoint is not available to a fresh clone or an offline test run.
+SNAPSHOT_PATH = (
+    REPO_ROOT
+    / "data"
+    / "precomputed"
+    / "magasin"
+    / "magasinstatistikk_1995-2026.parquet"
+)
+
 
 def _coerce_types(frame: pd.DataFrame) -> pd.DataFrame:
     """
@@ -108,18 +118,25 @@ def fetch_magasinstatistikk() -> pd.DataFrame:
     return _process_payload(response.json())
 
 
-@st.cache_data(ttl=7 * 24 * 3600, show_spinner="Loading reservoir data...")
-def load_all() -> pd.DataFrame:
+def _load_all() -> pd.DataFrame:
     """
-    Return the complete Magasinstatistikk history.
+    Load the complete Magasinstatistikk history, without the Streamlit cache.
 
-    The parquet file is preferred (it is created by the P2 notebook). If it is
-    missing, the API is called and the response is processed in the same way.
+    Precedence: the committed snapshot (full history, works offline), then the
+    notebook's local parquet cache, then the live API. Every source goes
+    through the same type coercion so the pages cannot tell them apart.
     """
-    if PARQUET_CACHE.exists():
-        return _coerce_types(pd.read_parquet(PARQUET_CACHE))
+    for path in (SNAPSHOT_PATH, PARQUET_CACHE):
+        if path.exists():
+            return _coerce_types(pd.read_parquet(path))
 
     return fetch_magasinstatistikk()
+
+
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner="Loading reservoir data...")
+def load_all() -> pd.DataFrame:
+    """Return the complete Magasinstatistikk history (cached for the session)."""
+    return _load_all()
 
 
 def filter_by_months(df: pd.DataFrame, months: int) -> pd.DataFrame:
@@ -154,3 +171,25 @@ def area_numbers_for(df: pd.DataFrame, area_type: str) -> list[int]:
     """Return the area numbers associated with one area type."""
     values = df.loc[df["area_type"] == area_type, "area_number"].unique()
     return sorted(int(value) for value in values)
+
+
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
+def filling_series(area_type: str, area_number: int) -> pd.Series:
+    """Return the weekly filling series for one Magasinstatistikk area.
+
+    The index is made regular (``asfreq('7D')`` plus interpolation) because STL
+    and the spectrogram need evenly spaced weeks. The series is keyed by area,
+    not by coordinate — ``docs/CA3/crs.md`` has the details.
+    """
+    frame = load_all()
+    subset = frame.loc[
+        (frame["area_type"] == area_type)
+        & (frame["area_number"] == int(area_number))
+    ]
+    if subset.empty:
+        raise ValueError(f"No filling data for {area_type} {area_number}")
+
+    series = subset.set_index("date")["water_level"].sort_index()
+    series = series.asfreq("7D").interpolate()
+    series.name = f"{area_type} {area_number}"
+    return series

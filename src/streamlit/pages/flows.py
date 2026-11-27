@@ -8,6 +8,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.utils import plot_theme  # noqa: F401  (sets the Plotly default template)
+
 from src.utils.mongo import get_borders, get_flows, get_pie_totals, get_years
 
 DIRECTIONS = ("Export", "Import")

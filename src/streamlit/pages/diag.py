@@ -6,6 +6,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.utils import plot_theme  # noqa: F401  (sets the Plotly default template)
+
 from src.utils.magasin import (
     AREA_TYPES,
     MEASUREMENT_COLUMNS,
@@ -232,6 +234,13 @@ def main() -> None:
         st.warning("No data for this area type.")
         st.stop()
 
+    render_selection(df, measurement, area_type, months)
+
+
+def render_selection(
+    df: pd.DataFrame, measurement: str, area_type: str, months: int
+) -> None:
+    """Draw one measurement for the given area type and interval."""
     area_numbers = area_numbers_for(df, area_type)
     st.caption(
         f"{area_type}: area numbers {', '.join(map(str, area_numbers))}. "

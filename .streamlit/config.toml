@@ -1,0 +1,14 @@
+# Streamlit chrome for the IND320 app. The Plotly half of the palette lives in
+# src/utils/plot_theme.py; keep the two in step.
+[theme]
+primaryColor = "#00796b"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#eef5f3"
+textColor = "#14201e"
+font = "sans serif"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
