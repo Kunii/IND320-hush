@@ -5,6 +5,7 @@ from __future__ import annotations
 import pandas as pd
 
 from src.utils import magasin
+from scripts.build_magasin_snapshot import snapshot_issues
 
 REQUIRED = {
     "date",
@@ -82,3 +83,37 @@ def test_api_is_the_last_resort(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(magasin, "fetch_magasinstatistikk", fake_fetch)
     loaded = magasin._load_all()
     assert loaded["date"].max() == pd.Timestamp("2025-03-02")
+
+
+def test_growth_is_accepted() -> None:
+    previous = _frame("2026-11-22")
+    new = pd.concat([_frame("2026-11-22"), _frame("2026-11-29")], ignore_index=True)
+    errors, warnings = snapshot_issues(new, previous)
+    assert errors == []
+    assert warnings == []
+
+
+def test_an_older_max_date_is_refused() -> None:
+    errors, warnings = snapshot_issues(_frame("2026-11-15"), _frame("2026-11-22"))
+    assert any("go backwards" in error for error in errors)
+    assert warnings == []
+
+
+def test_a_shrinking_row_count_only_warns() -> None:
+    previous = pd.concat(
+        [_frame("2026-11-15"), _frame("2026-11-22")], ignore_index=True
+    )
+    errors, warnings = snapshot_issues(_frame("2026-11-22"), previous)
+    assert errors == []
+    assert any("shrinks" in warning for warning in warnings)
+
+
+def test_a_missing_column_is_refused() -> None:
+    errors, _ = snapshot_issues(_frame("2026-11-22").drop(columns=["twh_fill"]), None)
+    assert any("missing columns" in error for error in errors)
+
+
+def test_duplicated_rows_are_refused() -> None:
+    frame = _frame("2026-11-22")
+    errors, _ = snapshot_issues(pd.concat([frame, frame], ignore_index=True), None)
+    assert any("duplicated" in error for error in errors)

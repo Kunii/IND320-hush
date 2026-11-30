@@ -1,21 +1,13 @@
 """Data access for the precomputed ERA5 weather series.
 
-The series comes from the parquet files in ``data/precomputed/weather``, so the
-deployed app makes no API calls at runtime. The reservoir series and the
-Magasinstatistikk API live in ``src.utils.magasin``; the four analysis helpers
-(STL, spectrogram, SPC, LOF) live in ``src.utils.analysis``.
+The series are read from ``data/precomputed/weather``, so the deployed app makes
+no API calls at runtime. Two sources ship for the same eight areas and the same
+100 land-clipped cells: the open-meteo archive API and Copernicus CDS in parity
+mode, which agree to 0.017 K with identical precipitation.
 
-Two sources are shipped for the same eight areas and the same 100 land-clipped
-cells: the open-meteo archive API and the Copernicus CDS. The CDS files are
-built in parity mode (each point rounded to one decimal before averaging), so
-the two series agree to 0.017 K and precipitation is identical; the page can
-switch between them without changing the analysis.
-
-CRS: none. Nothing in this module touches coordinates — the shapes were
-projected and sampled once by ``notebooks/CA3/precompute_weather.py`` (EPSG:3035,
-equal-area), and what reaches the app is an area-keyed time series. That is
-deliberate: no geometry, no projection, nothing to get wrong at request time.
-``docs/CA3/crs.md`` explains which CRS is used where.
+No coordinate work happens here: the shapes were projected and sampled once by
+``notebooks/CA3/precompute_weather.py`` (EPSG:3035), and what reaches the app is
+an area-keyed time series. ``docs/CA3/crs.md`` has the CRS map.
 """
 
 from __future__ import annotations
@@ -30,14 +22,14 @@ PRECOMPUTED_WEATHER = REPO_ROOT / "data" / "precomputed" / "weather"
 WEATHER_YEAR = 2024
 
 WEATHER_SOURCES: dict[str, str] = {"open-meteo": "", "cds": "_cds"}
-"""Source key → file-name suffix. The CDS caches carry ``_cds`` so they never
-collide with an open-meteo file, and the open-meteo glob cannot match them."""
+"""Source key → file-name suffix. The ``_cds`` suffix keeps a CDS file out of
+the open-meteo glob."""
 
 SOURCE_LABELS: dict[str, str] = {"open-meteo": "Open-Meteo", "cds": "Copernicus CDS"}
 """Display names for the page's source control."""
 
-# The app selectors use the Magasinstatistikk names; each maps to the NVE layer
-# kind and area name used by the precompute script.
+# Selector labels are the Magasinstatistikk names; values are the NVE layer kind
+# and area name the precompute script writes.
 WEATHER_AREAS: dict[str, tuple[str, str]] = {
     "NO1 (EL 1)": ("electricity", "NO1"),
     "NO2 (EL 2)": ("electricity", "NO2"),
@@ -58,9 +50,9 @@ def weather_frame(
 ) -> pd.DataFrame:
     """Load the precomputed hourly ERA5 area mean for one selector label.
 
-    ``source`` selects the producing source: ``"open-meteo"`` (archive API) or
-    ``"cds"`` (Copernicus CDS, parity mode). Both hold the same 100 cells and
-    the same schema, so the analysis is source-independent.
+    ``source`` is ``"open-meteo"`` (archive API) or ``"cds"`` (Copernicus CDS,
+    parity mode). Both hold the same 100 cells and schema, so the analysis does
+    not depend on which one is read.
     """
     if area_label not in WEATHER_AREAS:
         raise KeyError(f"Unknown weather area {area_label!r}")

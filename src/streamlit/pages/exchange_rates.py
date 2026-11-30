@@ -22,9 +22,8 @@ def main() -> None:
     """Render the rate chart and the latest observations."""
     st.title("Exchange rates")
     st.write(
-        "Norges Bank's official NOK rates, published on business days. EUR and "
-        "USD are the two series CA4 asks for; the module itself handles all 39 "
-        "live currencies."
+        "Norges Bank's official exchange rates: NOK per EUR and NOK per USD, "
+        "one observation per business day."
     )
 
     try:
@@ -41,7 +40,10 @@ def main() -> None:
         wide = wide.loc[wide.index >= cutoff]
 
     figure = go.Figure()
-    for currency, colour in (("EUR", "#1f77b4"), ("USD", "#ff7f0e")):
+    for currency, colour, dash in (
+        ("EUR", plot_theme.PRIMARY, "solid"),
+        ("USD", plot_theme.ACCENT, "dash"),
+    ):
         if currency not in wide:
             continue
         series = wide[currency].dropna()
@@ -51,26 +53,30 @@ def main() -> None:
                 y=series.to_numpy(),
                 mode="lines",
                 name=f"NOK per {currency}",
-                line={"color": colour},
+                line={"color": colour, "width": 2, "dash": dash},
             )
         )
     figure.update_layout(
         height=480,
-        margin={"l": 10, "r": 10, "t": 30, "b": 10},
-        yaxis_title="NOK",
+        margin={"l": 10, "r": 10, "t": 48, "b": 10},
+        title="NOK per EUR and USD",
+        xaxis_title="Date",
+        yaxis_title="NOK per unit",
         legend={"orientation": "h"},
         hovermode="x unified",
     )
     st.plotly_chart(figure, width="stretch")
 
     latest = wide.dropna(how="all").tail(6).round(4)
+    latest.index = pd.Index(latest.index.strftime("%Y-%m-%d"), name="Date")
+    latest = latest.rename(columns={"EUR": "NOK per EUR", "USD": "NOK per USD"})
     st.subheader("Last six business days")
     st.dataframe(latest, width="stretch")
 
     st.caption(
-        f"{len(frame):,} observations, {wide.index.min().date()} to "
-        f"{wide.index.max().date()}. Weekends and Norwegian holidays are absent "
-        "rather than interpolated, and `unit_mult` (1 or 100) is already applied."
+        f"{len(wide):,} observations in this window, "
+        f"{wide.index.min().date()} to {wide.index.max().date()}. Weekends and "
+        "Norwegian holidays are absent rather than interpolated."
     )
 
 

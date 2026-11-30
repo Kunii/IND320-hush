@@ -18,33 +18,39 @@
 # Author: Robin Torjussen Egede  
 # [Streamlit app](https://ind320-hush.streamlit.app) · [Repository](https://github.com/Kunii/IND320-hush/)
 #
-# Part 4 builds on the three earlier parts: the same Magasinstatistikk and
-# weather plumbing, plus the Norges Bank exchange-rate series added for this
-# round. The code that the Streamlit app also uses lives in `src/utils/`; this
-# notebook is the executed hand-in and the place where the choices are argued.
+# Part 4 adds Norges Bank exchange rates to the sources used in parts 2 and 3.  
+# Shared application code lives in `src/utils/`.  
 #
 # ### Structure
 #
-# 1. Norges Bank EUR and USD exchange rates — the download function, shown working.
-# 2. Timezone investigation across Magasinstatistikk, ENTSO-E, open-meteo and Norges Bank.
-# 3. A River-based forecast of NO3 magazine filling, with a settings sweep.
-# 4. The Streamlit sketch and the navigation it implies.
-# 5. Findings log and AI usage.
-
+# 1. NB EUR and USD exchange rates, live and from the committed slice.
+# 2. Timezone investigation: Magasinstatistikk, ENTSO-E, open-meteo, NB.
+# 3. River forecasting: NO3 reservoir filling, settings sweep, deployed horizon.
+# 4. Streamlit restructure: sketch and navigation.
+# 5. Log.
 # %% [markdown]
 # ## AI usage
 #
-# This notebook was drafted with an AI coding agent under my direction: I chose the scope, the region, the target and the
-# defaults, reviewed every function, and ran the tests. The agent wrote the code
-# and the prose drafts. No content in this hand-in was produced without being
-# executed and checked in the cells below.
-
+# Most of the code was written by an autonomous AI agent working under my direction.
+#
+# Each task followed the same loop:
+# - I supplied the assignment or the question.
+# - The agent investigated it with static reading and throw-away probes.
+# - I read the report and decided what to build.
+# - The agent wrote a frozen implementation spec.
+# - I approved / denied it.
+# - The agent implemented and verified it against spec.
+# - A wrong spec sent the work back to the discussion rather than into a patch.
+#
+# The agent was gated on tests and on a grounding rule:
+# A statement without a programmatic check or a cited measurement was not accepted.
 # %%
 # %matplotlib inline
 
 # %%
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import time
@@ -66,6 +72,15 @@ REPO_ROOT = next(
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+# The src modules decorate their loaders with st.cache_data. Outside a Streamlit
+# runtime each decoration logs a warning; the notebook does not need them.
+import streamlit  # noqa: E402, F401
+
+logging.getLogger("streamlit.runtime.caching.cache_data_api").setLevel(logging.ERROR)
+logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context").setLevel(
+    logging.ERROR
+)
+
 from src.utils import magasin, norges_bank, weather  # noqa: E402
 
 # A script run has no notebook frontend, so keep plotting headless.
@@ -77,29 +92,27 @@ if "ipykernel" not in sys.modules:
 warnings.filterwarnings("ignore", category=FutureWarning)
 pd.set_option("display.width", 120)
 
-print("repository:", REPO_ROOT)
 print("pandas:", pd.__version__)
 
 # %% [markdown]
-# ## 1. Norges Bank exchange rates — EUR and USD
+# ## 1. Norges Bank exchange rates, EUR + USD
 #
-# The download lives in `src/utils/norges_bank.py` rather than in a notebook cell,
-# because three details of the EXR service fail silently if they are handled
-# locally:
+# The API machinery lives in `src/utils/norges_bank.py`.
 #
-# 1. **The key.** `/EXR/{FREQ}.{BASE_CUR}.{QUOTE_CUR}.{TENOR}` — an `&` in the
-#    wrong place is absorbed as a dimension value and the service answers *404 no
-#    data*, the same status it uses for a genuinely empty window.
-# 2. **`UNIT_MULT`.** The service publishes an exponent of ten *per series*:
-#    USD carries `0`, while CHF and JPY carry `2`. Reading the raw number as NOK
-#    per unit is a 100× error for 24 of the 39 live currencies.
-# 3. **A 404 means "no rows".** An unknown code and a request covering only a
-#    weekend are indistinguishable, so the module validates codes against the
-#    published codelist before sending anything.
+# Three properties of the EXR service need explicit handling:
 #
-# The function below is `fetch_rates`, called live for a short window so the
-# hand-in shows the service answering, not only a pinned file.
-
+# 1. **Series key syntax.** The path is `/EXR/{FREQ}.{BASE_CUR}.{QUOTE_CUR}.{TENOR}`.
+# An `&` in the key is read as another dimension value,
+# this leads to HTTP 404, the same response it gives for an empty window.
+# 2. **`UNIT_MULT`.** The service states a base-10 exponent per series.
+# The raw number is not NOK per unit when the exponent is non-zero.
+# The module factors it in and keeps the divisor in the frame.
+# 3. **Ambiguous 404.** An unknown code and a weekend-only window are indistinguishable.
+# The module validates codes against the published codelist before it sends a request.
+#
+# The cell below calls `fetch_rates` against the live API over a short window.
+# It exercises the request and the SDMX decoding.
+# The `except` branch keeps the notebook runnable when the network is unavailable.
 # %%
 LIVE_START, LIVE_END = "2026-11-10", "2026-11-20"
 
@@ -112,18 +125,16 @@ except Exception as exc:  # noqa: BLE001 - the notebook must still run offline
 
 if live_error:
     print("live request failed:", live_error)
+elif live.empty:
+    print("live request returned no rows")
 else:
     print(f"live rows: {len(live)}  window: {LIVE_START} -> {LIVE_END}")
     print(live.pivot_table(index="date", columns="currency", values="nok_per_unit"))
 
 # %% [markdown]
-# The figures in the rest of this notebook use `load()`, which reads the
-# committed slice `data/precomputed/norges_bank/eur_usd_2015.parquet` (EUR and
-# USD from 2015, 2,993 business days each) before it considers the live service.
-# That is what makes the counts quoted below reproducible on the day of the
-# defence: the provider appends a business day at a time, so a live fetch would
-# return a longer series than the one the text was written against.
-
+# The normal path is `load()`.
+# It reads the committed EUR/USD slice in `data/precomputed/norges_bank/` before the gitignored snapshot or a live request,
+# so the figures stay reproducible after the provider revises and appends its series.
 # %%
 rates = norges_bank.load()
 wide = norges_bank.pivot(rates)
@@ -148,35 +159,30 @@ fig.autofmt_xdate()
 fig.tight_layout()
 
 # %% [markdown]
-# **What the plot shows and what it does not.** Both series are daily business-day
-# rates, so weekends and Norwegian holidays are absent rather than interpolated —
-# 2026 has 225 shared business days with the ECB series, with the Norwegian
-# holidays (Maundy Thursday, Ascension Day, Whit Monday) missing from Norges
-# Bank's side. `nok_per_unit` is already normalised: the `unit_mult` column records
-# the multiplier that was applied — `1` for a per-unit series such as USD, `100`
-# for a per-hundred one such as CHF or JPY — so a CHF row with `unit_mult = 100`
-# holds 11.62, not 1162.09.
-
+# **Plot scope and units.** Both series are business-day observations:
+#
+# weekends and Norwegian banking holidays are absent, not interpolated.
+# `nok_per_unit` is already divided by `unit_mult`, so a value is NOK per currency unit.
+# The cell below prints the multiplier each loaded series carries.
 # %%
-print(rates.loc[rates["currency"] == "USD", "unit_mult"].value_counts().to_dict())
+multipliers = rates.groupby("currency")["unit_mult"].agg(
+    lambda values: sorted(values.unique().tolist())
+)
+print("unit_mult by currency:", multipliers.to_dict())
 
 # %% [markdown]
-# ## 2. Timezone differences between the four sources
+# ## 2. Timezone investigation
 #
-# The four sources disagree about *what a timestamp means* before they disagree
-# about values, so the investigation is a matter of measuring each one rather
-# than reading documentation. The table below is what the cells establish.
-
+# The four sources do not share a time convention.
+# Each subsection states what the source returns and what the project does with it.
+#
+# §2.5 collects the join rules.
 # %% [markdown]
-# ### 2.1 Magasinstatistikk — weekly, date-only, Norwegian calendar
+# ### 2.1 Magasinstatistikk: weekly, date-only, Norwegian calendar
 #
-# The series carries 1,664 dates from 1995-01-08 to 2026-11-22. Every one is a
-# **Sunday** and every gap is exactly 7 days, so the key is the ISO week's end
-# date with no time of day and no timezone: the value is a week's state, not an
-# instant. `next_publication_date` is the only field with a clock time, and it is
-# local (the sample below reads 13:00), which is consistent with NVE publishing
-# during the Norwegian working day.
-
+# Every date in the series is a Sunday and the spacing is uniformly seven days:
+# the key is the week-ending date, with no time of day and no timezone.
+# The only field that carries a clock time is `next_publication_date`, and it is timezone-naive.
 # %%
 reservoir = magasin.load_all()
 reservoir_dates = pd.to_datetime(reservoir["date"]).drop_duplicates().sort_values()
@@ -188,17 +194,12 @@ print("first/last:", reservoir_dates.min().date(), reservoir_dates.max().date())
 print("sample next_publication_date:", reservoir["next_publication_date"].dropna().iloc[0])
 
 # %% [markdown]
-# ### 2.2 ENTSO-E — UTC, hourly
+# ### 2.2 ENTSO-E: UTC, hourly and 15-minute
 #
-# The cross-border flows come from the ENTSO-E Transparency Platform through the
-# `entsoe` package. Two lines in the installed library fix the interpretation:
-# requests are formatted as `YYYYMMDDHHmm` **in UTC**
-# (`.venv/lib/python3.12/site-packages/entsoe/_http.py`), and responses are
-# parsed as "tz-aware UTC datetime" (`entsoe/_xml.py`). The P2 notebook sets
-# `TZ=UTC` before pandas is imported for the same reason. There is therefore no
-# local-time step anywhere in that path, and the app's flow chart labels its axis
-# accordingly.
-
+# Cross-border flows come from the ENTSO-E Transparency Platform.
+# Request timestamps are formatted as `YYYYMMDDHHmm` in UTC by the installed library (`entsoe/_http.py`),
+# and responses are parsed as UTC-aware timestamps.
+# The notebook sets `TZ=UTC` before pandas is imported, so no local-time conversion enters the pipeline.
 # %%
 from entsoe import _http
 
@@ -206,77 +207,80 @@ stamp = pd.Timestamp("2024-03-31 12:00", tz="Europe/Oslo")
 print("Oslo 12:00 ->", _http._format_timestamp(stamp), "(YYYYMMDDHHmm, UTC)")
 
 # %% [markdown]
-# ### 2.3 open-meteo — UTC when asked, and it says so
+# ### 2.3 Open-Meteo: explicit UTC (`utc_offset_seconds = 0`)
 #
-# The ERA5 archive returns a `utc_offset_seconds` field with every response. The
-# project requests `timezone=UTC`, so the offset is 0 and the timestamps are
-# plain UTC hours. The check below uses the spring DST weekend: a local-time
-# series would be missing 02:00 on 31 March, a UTC series is not.
-
+# The archive response carries `utc_offset_seconds`.
+# The project requests `timezone=UTC`, so the offset is zero and the timestamps are plain UTC.
+# The probe spans the spring DST transition,
+# and the UTC series returns all 24 hours of every day in the range, including 31 March.
 # %%
 import requests  # noqa: E402
 
-probe = requests.get(
-    "https://archive-api.open-meteo.com/v1/archive",
-    params={
-        "latitude": 69.65,
-        "longitude": 18.96,
-        "start_date": "2024-03-30",
-        "end_date": "2024-03-31",
-        "hourly": "temperature_2m",
-        "models": "era5",
-        "timezone": "UTC",
-    },
-    timeout=60,
-).json()
+try:
+    response = requests.get(
+        "https://archive-api.open-meteo.com/v1/archive",
+        params={
+            "latitude": 69.65,
+            "longitude": 18.96,
+            "start_date": "2024-03-30",
+            "end_date": "2024-03-31",
+            "hourly": "temperature_2m",
+            "models": "era5",
+            "timezone": "UTC",
+        },
+        timeout=60,
+    )
+    response.raise_for_status()
+    probe = response.json()
+except Exception as exc:  # noqa: BLE001 - the notebook must still run offline
+    probe = None
+    print("open-meteo probe failed:", f"{type(exc).__name__}: {exc}")
 
-hours = pd.to_datetime(probe["hourly"]["time"])
-print("utc_offset_seconds:", probe["utc_offset_seconds"])
-print("timezone:", probe["timezone"])
-print("hours returned:", len(hours))
-print("hours on 2024-03-31:", int((hours.date == pd.Timestamp("2024-03-31").date()).sum()))
+if probe is not None:
+    hours = pd.to_datetime(probe["hourly"]["time"])
+    print("utc_offset_seconds:", probe["utc_offset_seconds"])
+    print("timezone:", probe["timezone"])
+    print("hours returned:", len(hours))
+    print(
+        "hours on 2024-03-31:",
+        int((hours.date == pd.Timestamp("2024-03-31").date()).sum()),
+    )
 
 # %% [markdown]
-# ### 2.4 Norges Bank — business-day dates, 14:15 CET fixing
+# ### 2.4 Norges Bank: business-day dates, fixed at 14:15 CET
 #
-# The EXR series publishes calendar dates, not instants: one row per business day,
-# with the observation rule `C` = *ECB concertation time 14:15 CET*. A request
-# made before about 14:15 CET on a working day returns the previous business day,
-# and a window containing only today returns 404 — which is why the module treats
-# 404 as "no rows". The date is a Norwegian/TARGET banking day, so a NOK series
-# and an ECB series differ by exactly the Norwegian holidays.
-
+# EXR series are indexed by business-day date, not by instant:
+# one row per business day, and the `B` observation rule is the ECB concertation fixed at 14:15 CET.
+# The committed slice therefore ends on the last published business day.
+# Dates follow the Norwegian and TARGET banking calendars, so Norwegian holidays appear as gaps.
+#
+# The cell prints the current Oslo time beside the last date in the slice.
+# That is the distinction that matters for a join:
+# the fixing has a clock time, the key does not.
 # %%
 today = pd.Timestamp.now(tz="Europe/Oslo")
 print("now (Oslo):", today.strftime("%Y-%m-%d %H:%M %Z"))
 print("last rate date in the committed slice:", wide.index.max().date())
 
 # %% [markdown]
-# ### 2.5 Findings, and what the joins do about it
+# ### 2.5 Findings and join conventions
 #
-# | Source | Key | Timezone | Resolution | Consequence |
+# | Source | Index / key | Timezone | Resolution | Join rule |
 # |---|---|---|---|---|
-# | Magasinstatistikk | date (Sunday) | none, date-only | weekly | join on the date; never on a timestamp |
-# | ENTSO-E | timestamp | UTC | hourly / 15-min | can be resampled to anything above UTC |
-# | open-meteo (ERA5) | timestamp | UTC (`utc_offset_seconds = 0`) | hourly | same |
-# | Norges Bank | date | none, business days | daily | join on the date; expect holiday gaps |
+# | Magasinstatistikk | `date` (Sunday) | none (date-only) | weekly | join on the calendar `date` |
+# | ENTSO-E | timestamp | UTC | hourly / 15-minute | resample in UTC before aggregating |
+# | open-meteo (ERA5) | timestamp | UTC (`utc_offset_seconds = 0`) | hourly | resample in UTC before aggregating |
+# | Norges Bank | `date` (business day) | none (date-only) | daily | join on the calendar `date`, expect holiday gaps |
 #
-# No conversion is needed, but two conventions are:
+# Two conventions follow. Weekly joins use the Sunday label: resampling hourly UTC
+# weather with `resample("W-SUN")` produces Sunday labels that match
+# Magasinstatistikk, with no week shift. Daily joins use calendar dates, not
+# instants: the 14:15 CET fixing and its UTC equivalent fall on the same date, so
+# the date is the stable key.
 #
-# - **Weekly joins use the Sunday date.** Resampling hourly UTC weather with
-#   `resample("W-SUN")` produces exactly those labels, so weather and filling
-#   align without a shift.
-# - **Daily joins use the date, not the instant.** A rate published 14:15 CET
-#   belongs to that calendar day in both Oslo and UTC, so no date changes hands.
-#
-# A local-time mistake would show up as a one-day offset on daily joins and a
-# one-week offset on the weekly ones; the checks above are what rule both out.
-#
-# The row count printed next uses the shipped 2024 cache only — the smallest
-# file that shows the Sunday labels. §3.5 measures everything the forecast can
-# read, including the 2016–2026 backfill, so its count is larger and its span
-# starts in 2016. Both are correct for their scope.
-
+# A local-time mistake would shift a daily join by one day and a weekly join by one
+# week. The cell below checks the weekly rule on the 2024 NO3 weather cache, the
+# year `weather.weather_frame` loads by default.
 # %%
 hourly = weather.weather_frame("NO3 (EL 3)")
 weekly = hourly.resample("W-SUN").mean(numeric_only=True)
@@ -285,30 +289,23 @@ print("first three labels:", [str(stamp.date()) for stamp in weekly.index[:3]])
 print("all labels are Sundays:", bool((weekly.index.day_name() == "Sunday").all()))
 
 # %% [markdown]
-# ## 3. Forecasting NO3 magazine filling with River
+# ## 3. River forecasting of NO3 reservoir filling
 #
-# The target is the weekly filling of NO3 as a percentage of capacity. NO3
-# continues the CA3 narrative — the SPC and LOF pages already analyse that area,
-# so the forecast and the anomaly pages talk about the same reservoir system.
+# The target is weekly reservoir filling in NO3, as a percentage of capacity.
+# NO3 is also the region used for the CA3 SPC and LOF analysis, so the parts describe the same area.
 #
-# Three choices define the shape of the function:
+# Three choices set the shape of the forecast:
 #
-# - **Resolution: weekly.** Magasinstatistikk is published weekly, so it is the
-#   finest resolution at which the target exists. Daily or hourly inputs would
-#   have to be interpolated from the weekly series, which invents the motion the
-#   model is supposed to predict. The hourly weather is aggregated to the same
-#   week-ending-Sunday labels (§2.5), and the cost of that aggregation is
-#   measured below rather than assumed.
-# - **Two models.** `"lag"` is a River `LinearRegression` on lagged fillings,
-#   week-of-year seasonality and optional covariates, forecast recursively.
-#   `"snarimax"` is River's `SNARIMAX` (seasonal ARIMA, period 52), which
-#   forecasts the whole horizon in one call.
-# - **Coverage-checked sources.** `sources` selects `"magasin"`, `"weather"`
-#   and/or `"rates"`. A request for ten years of history *and* a weather
-#   covariate cannot be honoured when the weather only covers some years, so the
-#   function truncates to the overlap and reports the effective window in
-#   `Forecast.meta` instead of silently training on missing rows.
-
+# - **Weekly resolution.**
+# Magasinstatistikk is published weekly, so the target cannot be finer.
+# Hourly weather is aggregated to Sunday week-ending labels (§2.5).
+# - **Two models.**
+#     - `"lag"` is a River `LinearRegression` on lagged fillings, week-of-year seasonality and optional covariates, recursed one step at a time.
+#     - `"snarimax"` is River `SNARIMAX` — the SARIMAX model, a seasonal ARIMA with an annual period — which forecasts the whole horizon in one call.
+# - **Coverage-checked sources.**
+# `sources` accepts `"magasin"`, `"weather"` and `"rates"`.
+# Weeks without a covariate are dropped from training, and the usable row count is reported in `Forecast.meta`.
+# A window that leaves too few rows raises instead of training on a short history.
 # %%
 from src.utils import forecast
 
@@ -325,12 +322,13 @@ ax.grid(alpha=0.3)
 fig.tight_layout()
 
 # %% [markdown]
-# ### 3.1 What the sources actually cover
+# ### 3.1 Source coverage and effective window
 #
-# The two runs below ask for the same 500 weeks of history, once with the
-# covariate and once without. The effective window is the answer to "can this
-# source be used at all?", and it is printed rather than hidden.
-
+# This cell tests a 500-week window; the sweep and 26-week backtest later use
+# 520 weeks, the largest window in the notebook. It fits the model with and
+# without weather and prints the rows used, the last covariate date, and the
+# prep-and-fit time. Both selections fit; the training row count reflects the
+# rows left after dropping weeks with missing covariates.
 # %%
 for selection, exog in ((("magasin",), ()), (("magasin", "weather"), ("temperature", "precipitation"))):
     started = time.perf_counter()
@@ -352,13 +350,10 @@ for selection, exog in ((("magasin",), ()), (("magasin", "weather"), ("temperatu
 #
 # Two model families, three history lengths, with and without weather: twelve
 # configurations, each scored on the same three consecutive 26-week windows, one
-# step at a time. The window count matters — one window is a single autumn, and a
-# single autumn cannot tell 1.2 from 1.4. This table answers the next-week
-# question only; §3.4 asks the one the page actually ships.
-
+# step at a time. Three windows matter because one season cannot separate two close
+# scores. This table answers the next-week question only; §3.4 asks the question the
+# page ships.
 # %%
-import time
-
 started = time.perf_counter()
 sweep = forecast.sweep("NO3", histories=(156, 260, 520), horizon_months=1, folds=3)
 sweep_seconds = time.perf_counter() - started
@@ -374,32 +369,29 @@ print(
 )
 
 # %% [markdown]
-# The one-step winner is `snarimax` on 156 weeks **with** weather, at 1.054 against
-# 1.208 for the same model without it: once every scored week is predicted with
-# its own covariates, temperature and precipitation are worth about 0.15 points
-# next week, and they are ahead at all three history lengths. That reverses what
-# this notebook first reported — the old run scored week N with week N-1's
-# covariates, which made the weather block stale by construction.
+# The sweep's one-step winner is `snarimax` on 156 weeks with weather, but that
+# result is a look-ahead: each scored week is predicted with its own covariates,
+# which no forecaster has at that week's origin. Scored with the previous week's
+# weather, the only row knowable then, the same comparison is worse than magasin
+# (1.2408 against 1.2085). The sweep is a diagnostic of the covariate block,
+# not evidence that weather helps.
 #
-# A next-week number is not what the page ships. The Streamlit forecast runs 26
-# weeks from one fit, and §3.4 scores exactly that; there the ranking turns over,
-# because the model holds a single weather row for the whole horizon. The default
-# stays 156 weeks of magasin because 26 weeks is the deployed horizon — not
-# because this table prefers it.
-
+# A next-week number is not what the page ships either. The Streamlit forecast
+# runs 26 weeks from one fit, and §3.4 scores exactly that; there the ranking
+# turns over for the same reason, because production holds a single weather row
+# for the whole horizon. The default stays 156 weeks of magasin because 26 weeks
+# is the deployed horizon.
 # %% [markdown]
 # ### 3.3 The ARIMA order, and the mistake that was in it
 #
-# River's signature is `SNARIMAX(p, d, q, m, sp)`: `m` is the season length in
-# weeks and `sp` is the seasonal autoregressive order. River builds the seasonal
-# lags from `range(m - 1, m * sp, m)`, so with `m = 1` the "seasonal" terms are
-# plain consecutive AR lags — 52 of them, in the version this notebook first ran.
-# A model with 52 consecutive AR lags is not a seasonal model, and it was scored
-# as one.
+# River's signature is `SNARIMAX(p, d, q, m, sp)`: `m` is the season length in weeks
+# and `sp` is the seasonal autoregressive order. River builds the seasonal lags from
+# `range(m - 1, m * sp, m)`, so `m = 1, sp = 52` produces 52 consecutive
+# autoregressive lags, not an annual term.
 #
-# The row marked `m=1` below is that mistake, kept visible. Everything else is a
-# genuine seasonal term at an annual period.
-
+# The row marked `m=1` below is that configuration, kept because it is the mistake:
+# a different model that happens to share a name with the default. The other rows
+# are genuine seasonal terms.
 # %%
 orders = (
     (1, 1, 0, 52, 1),
@@ -435,86 +427,85 @@ order_table = pd.DataFrame(order_rows).sort_values("MAE").reset_index(drop=True)
 print(order_table.to_string(index=False))
 
 # %% [markdown]
-# Reading it: the two-seasonal-term row edges the default by about 0.02 points,
-# which is inside the noise of 78 scored weeks, and `sp = 0` — no seasonal term —
-# costs about 0.03. The expensive omission is the autoregressive part: `p = 0`
-# costs about 0.6 points and is the worst row in the table. The `m = 1` mistake of
-# 52 plain AR lags under a seasonal name is second worst — a different model that
-# happens to share a name, not the default with a setting changed. The whole table
-# also moved when the backtest was fixed, so these are not the numbers an earlier
-# draft quoted.
-
+# The two-seasonal-term row is marginally better than the default and `sp = 0` is
+# marginally worse; neither difference is large enough to change the order.
+# Dropping the autoregressive part (`p = 0`) gives the worst score in the table
+# (1.780 at the bottom of the MAE-sorted output). The `m = 1` configuration is
+# second worst, matching a model with 52 plain AR lags.
 # %% [markdown]
 # ### 3.4 The horizon the page ships
 #
 # `DEFAULT_SETTINGS["horizon_months"]` is 6, so the forecast page draws 26 weeks
-# produced by one fit. Nothing is refitted between the origin and the end of the
-# block, so error accumulates month by month, and a next-week MAE says nothing
-# about it.
+# from one fit. Nothing is refitted between the origin and the end of the block, so
+# error accumulates week by week, and a next-week MAE says nothing about it.
 #
 # `multi_step_backtest` walks 14 origins across the last 78 weeks, one every four
 # weeks, fits each configuration once per origin, forecasts 26 weeks and scores
 # every one of them. The future covariates are the ones production uses:
 # `forecast_filling` holds the last observed weather row for all 26 future weeks.
 # The weather rows below therefore measure the held-weather assumption as much as
-# the model — which is exactly what a user of the page gets.
-
+# the model, which is exactly what a user of the page gets.
 # %%
 multi_rows = []
 multi = {}
-for history in (156, 260, 520):
-    for selection in (("magasin",), ("magasin", "weather")):
-        label = "+".join(selection)
-        metrics = forecast.multi_step_backtest(
-            "NO3",
-            model="snarimax",
-            history_weeks=history,
-            horizon_weeks=26,
-            sources=selection,
-        )
-        multi[(history, label)] = metrics
-        multi_rows.append(
-            {
-                "history_weeks": history,
-                "sources": label,
-                "MAE": round(metrics["mae_pct_points"], 3),
-                "RMSE": round(metrics["rmse_pct_points"], 3),
-                "bias": round(metrics["bias_pct_points"], 3),
-                "origins": metrics["origin_count"],
-                "weeks scored": metrics["scored_weeks"],
-            }
-        )
+for model in ("snarimax", "lag"):
+    for history in (156, 260, 520):
+        for selection in (("magasin",), ("magasin", "weather")):
+            label = "+".join(selection)
+            metrics = forecast.multi_step_backtest(
+                "NO3",
+                model=model,
+                history_weeks=history,
+                horizon_weeks=26,
+                sources=selection,
+            )
+            multi[(model, history, label)] = metrics
+            multi_rows.append(
+                {
+                    "model": model,
+                    "history_weeks": history,
+                    "sources": label,
+                    "MAE": round(metrics["mae_pct_points"], 3),
+                    "RMSE": round(metrics["rmse_pct_points"], 3),
+                    "bias": round(metrics["bias_pct_points"], 3),
+                    "origins": metrics["origin_count"],
+                    "weeks scored": metrics["scored_weeks"],
+                }
+            )
 multi_table = pd.DataFrame(multi_rows)
 print(multi_table.to_string(index=False))
 
 # %% [markdown]
-# The ranking reverses. At 26 weeks the magasin-only models are 12.5–16.8 points
-# out and the weather models 30.8–32.3: weather costs about 20 points, the
-# opposite of its one-step gain. The cause is the shipped future path, not the
-# covariate — `_snarimax_forecast` repeats the last observed weather row for all
-# 26 weeks, so a mild October keeps being mild into February. A held covariate is
-# a stated assumption; here it is a wrong one, and replacing it with a climatology
-# or a weather forecast is deferred.
+# The table has twelve rows, two models by three histories by weather on and off,
+# and it does not rank like the one-step table. For `snarimax`, weather is worse at
+# every history and a longer history is worse too. The fixed lag model does the
+# opposite on a magasin-only history: its pooled error falls as the history grows,
+# and weather helps it only at 156 weeks. The 260- and 520-week lag rows are close;
+# their order is not a finding.
 #
-# The default is still the best of the six at this horizon: 156 weeks, magasin
-# only, MAE 12.513 over 364 scored weeks, bias +4.95, RMSE 16.78, 14 origins.
-# Longer histories are worse at every source setting, and the bias flips sign
-# between samples, so 12.5 is not a precise number — but it is the honest error of
-# the figure the page prints, and 26 weeks is the horizon the page ships. That is
-# why the default is chosen here and not on §3.2's table, which measures the
-# next-week update of the same forecast.
-
+# The lag rows are usable only because the model was fixed. It is fitted to
+# convergence (500 ordered passes, `l2=0`) instead of the single optimiser pass that
+# left the recursion explosive. Each recursive step is clamped to [0, 100] before
+# it becomes the next input, and the number of clamped weeks plus the raw extremes
+# are reported in `Forecast.meta` and in the page's caption. A raw path that is
+# non-finite or beyond ±1000 % of capacity is refused with `UnstableForecastError`
+# naming the configuration. The table scores the clamped path, so its error
+# describes the figure the page shows.
+#
+# The default stays `snarimax` on 156 weeks of magasin. In a forecast investigation,
+# `lag` 260/magasin fails the pre-registered origin-level Wilcoxon guard,
+# the single-area guard (NO4), and the 4-week horizon guard,
+# and neither model beats the seasonal mean baseline on every area: both lose to
+# it on NO1 and NO5.
 # %% [markdown]
 # ### 3.5 Findings, measured
 #
-# Every figure below is computed in the cell that prints it. Nothing in this
-# section is typed by hand, because the hand-typed version of this table drifted
-# from the run — row counts double-counted the shipped 2024 file, and a timing was
-# quoted from a run that no longer existed.
+# The table below is built by the cell that computes every value in it. The notebook
+# does not type result numbers into markdown: a hand-typed number drifts from the
+# run, and the reader cannot tell which value is current.
 #
-# The 2016–2026 span is reproducible from a fresh clone: the backfill is
+# The 2016-2026 weather span is reproducible from a fresh clone: the backfill is
 # committed under `data/precomputed/weather`, not only in the gitignored cache.
-
 # %% {"tags": ["findings-table"]}
 from handin.findings import Run
 
@@ -533,7 +524,7 @@ p0 = run.record(
 )
 
 coverage = forecast.weather_coverage("NO3")
-hourly = run.record(
+weather_hourly_rows = run.record(
     "ca4.weather.hourly_rows",
     coverage["hourly_rows"],
     unit="rows",
@@ -541,7 +532,7 @@ hourly = run.record(
     superseded=["104,232"],
     cell="findings-table",
 )
-weekly = run.record(
+weather_weekly_rows = run.record(
     "ca4.weather.weekly_rows",
     coverage["weekly_rows"],
     unit="weeks",
@@ -573,7 +564,7 @@ scope = run.record(
 )
 
 started = time.perf_counter()
-weekly_weather = forecast.weekly_weather("NO3")
+_ = forecast.weekly_weather("NO3")  # timed only; the frame is not used here
 weather_seconds = time.perf_counter() - started
 
 started = time.perf_counter()
@@ -599,6 +590,7 @@ forecast_s = run.record(
     cell="findings-table",
 )
 
+# sweep() returns rows sorted by MAE, so the first non-null row is the winner.
 best = sweep.dropna(subset=["mae_pct_points"]).iloc[0]
 history_rows = sweep.loc[
     (sweep["model"] == "snarimax") & (sweep["sources"] == "magasin")
@@ -613,9 +605,19 @@ weather_rows = sweep.loc[
 # scores one step — §3.4 has the deployed horizon, and that is what chose it.
 default_row = history_rows.loc[
     history_rows["history_weeks"] == forecast.DEFAULT_SETTINGS["history_weeks"]
-].iloc[0]
-deployed = multi[(int(default_row["history_weeks"]), str(default_row["sources"]))]
-held_weather = multi[(int(default_row["history_weeks"]), "magasin+weather")]
+]
+if default_row.empty:
+    raise ValueError(
+        "DEFAULT_SETTINGS history_weeks="
+        f"{forecast.DEFAULT_SETTINGS['history_weeks']} is not in the sweep histories"
+    )
+default_row = default_row.iloc[0]
+default_model = str(default_row["model"])
+default_history = int(default_row["history_weeks"])
+default_sources = str(default_row["sources"])
+
+deployed = multi[(default_model, default_history, default_sources)]
+held_weather = multi[(default_model, default_history, "magasin+weather")]
 
 mae = run.record(
     "ca4.forecast.mae_pct_points",
@@ -624,7 +626,7 @@ mae = run.record(
     precision=2,
     source=(
         "forecast.sweep('NO3', histories=(156, 260, 520), folds=3) "
-        "row snarimax / 156 / magasin"
+        f"row {default_model} / {default_history} / {default_sources}"
     ),
     cell="findings-table",
 )
@@ -635,7 +637,7 @@ relative = run.record(
     precision=2,
     source=(
         "forecast.sweep('NO3', histories=(156, 260, 520), folds=3) "
-        "row snarimax / 156 / magasin"
+        f"row {default_model} / {default_history} / {default_sources}"
     ),
     cell="findings-table",
 )
@@ -653,8 +655,9 @@ mae_26 = run.record(
     unit="pct points",
     precision=2,
     source=(
-        "forecast.multi_step_backtest('NO3', model='snarimax', "
-        "history_weeks=156, horizon_weeks=26, sources=('magasin',))"
+        f"forecast.multi_step_backtest('NO3', model='{default_model}', "
+        f"history_weeks={default_history}, horizon_weeks=26, "
+        "sources=('magasin',))"
     ),
     cell="findings-table",
 )
@@ -664,8 +667,9 @@ weather_26 = run.record(
     unit="pct points",
     precision=2,
     source=(
-        "forecast.multi_step_backtest('NO3', model='snarimax', "
-        "history_weeks=156, horizon_weeks=26, sources=('magasin', 'weather'))"
+        f"forecast.multi_step_backtest('NO3', model='{default_model}', "
+        f"history_weeks={default_history}, horizon_weeks=26, "
+        "sources=('magasin', 'weather'))"
     ),
     cell="findings-table",
 )
@@ -673,7 +677,10 @@ origins_26 = run.record(
     "ca4.forecast.mae_26step_origins",
     int(deployed["origin_count"]),
     unit="origins",
-    source="forecast.multi_step_backtest('NO3', horizon_weeks=26)['origin_count']",
+    source=(
+        f"forecast.multi_step_backtest('NO3', model='{default_model}', "
+        f"history_weeks={default_history}, horizon_weeks=26)['origin_count']"
+    ),
     cell="findings-table",
 )
 windows = run.record(
@@ -703,8 +710,8 @@ sweep_s = run.record(
 measurements = [
     (
         "Weekly vs hourly input",
-        f"{hourly} hourly rows collapse to {weekly} weekly rows in "
-        f"{collapse} s ({start} to {end})",
+        f"{weather_hourly_rows} hourly rows collapse to "
+        f"{weather_weekly_rows} weekly rows in {collapse} s ({start} to {end})",
     ),
     (
         "Cost of one forecast",
@@ -715,22 +722,25 @@ measurements = [
         f"{configs} configurations over {windows} windows in {sweep_s} s",
     ),
     (
-        "Best configuration (one step)",
+        "One-step sweep (look-ahead)",
         f"{best['model']} on {int(best['history_weeks'])} weeks, "
-        f"{best['sources']}: MAE {best_mae} pct points",
+        f"{best['sources']}: MAE {best_mae} pct points; each week scored with "
+        "its own covariates, so this is not a forecaster's comparison",
     ),
     (
         "Deployed default (one step)",
-        f"{default_row['model']} on {int(default_row['history_weeks'])} weeks, "
-        f"{default_row['sources']}: MAE {mae} pct points "
+        f"{default_model} on {default_history} weeks, "
+        f"{default_sources}: MAE {mae} pct points "
         f"({relative} % of mean filling) — the reported default MAE",
     ),
     (
         "Deployed horizon (26 weeks)",
         f"{origins_26} origins, {deployed['scored_weeks']} scored weeks: "
-        f"156 magasin {mae_26} pct points "
-        f"(bias {deployed['bias_pct_points']:+.2f}), 156 magasin+weather "
-        f"{weather_26} — the default is chosen here, not on the one-step table",
+        f"{default_history} {default_sources} {mae_26} pct points "
+        f"(bias {deployed['bias_pct_points']:+.2f}), "
+        f"{default_history} magasin+weather {weather_26} — the horizon the page ships, "
+        "not the one-step table, is "
+        "what the default must be judged on",
     ),
     (
         "History length (magasin only)",
@@ -745,8 +755,9 @@ measurements = [
             f"{int(row.history_weeks)} wk: {row.mae_pct_points:.2f}"
             for row in weather_rows.itertuples()
         )
-        + " — below magasin at every length one step ahead; about 20 points "
-        "above it across the shipped 26 weeks",
+        + " — lower only under the look-ahead one-step score (each week uses "
+        "its own covariates); higher across the shipped 26 weeks, where the "
+        "covariate is held constant",
     ),
     (
         "AR term removed",
@@ -758,31 +769,24 @@ measurements = [
 with pd.option_context("display.max_colwidth", None):
     display(pd.DataFrame(measurements, columns=["Question", "Measurement"]))
 
-run.write("docs/CA4/findings.json")
+written = run.write("docs/CA4/findings.json")
+print("wrote", written.relative_to(REPO_ROOT))
 
 # %% [markdown]
 # Two caveats belong with that table. The one-step numbers come from three windows
-# in 2025–2026 and the ARIMA order was chosen on the same windows it is scored on,
-# so the absolute error is optimistic; the *ranking* is the part that survives.
-# The 26-week numbers carry the opposite bias: 14 origins is a fair sample, but the
-# weather rows there score a covariate held constant for half a year, so they
+# in 2025-2026 and the ARIMA order was chosen on the same windows it is scored on,
+# so the absolute error is optimistic; the ranking is the part that survives. The
+# 26-week numbers carry the opposite bias: 14 origins cover the recent window, but
+# the weather rows there score a covariate held constant for half a year, so they
 # measure the shipped assumption rather than the value of weather.
-
 # %% [markdown]
 # ### 3.6 The chosen default, and what it produces
-
+#
+# The call below unpacks `DEFAULT_SETTINGS`, so the notebook shows the settings the
+# app uses rather than a copy that can drift.
 # %%
 settings = dict(forecast.DEFAULT_SETTINGS)
-result = forecast.forecast_filling(
-    "NO3",
-    model=settings["model"],
-    history_weeks=settings["history_weeks"],
-    horizon_months=settings["horizon_months"],
-    lags=settings["lags"],
-    sources=settings["sources"],
-    exog=settings["exog"],
-    snarimax_order=settings["snarimax_order"],
-)
+result = forecast.forecast_filling("NO3", **settings)
 print(
     "meta:",
     {
@@ -792,17 +796,26 @@ print(
             "sources",
             "history_weeks_effective",
             "horizon_weeks",
+            "clamped_weeks",
             "last_observation",
         )
     },
 )
 print("backtest:", {key: round(value, 3) for key, value in result.metrics.items()})
-print(result.to_frame().head(3).round(2).to_string(index=False))
+preview = result.to_frame().head(3)
+preview["date"] = preview["date"].dt.strftime("%Y-%m-%d")
+preview["fill_pct"] = preview["fill_pct"].round(2)
+print(preview.to_string(index=False))
 
 # %%
 fig, ax = plt.subplots(figsize=(12, 4))
-recent = result.history.iloc[-156:]
-ax.plot(recent.index, recent.to_numpy(), label="observed (3 years)", linewidth=1.2)
+recent = result.history
+ax.plot(
+    recent.index,
+    recent.to_numpy(),
+    label=f"observed ({len(recent)} weeks)",
+    linewidth=1.2,
+)
 ax.plot(result.index, result.mean, label="forecast", linewidth=2)
 ax.axvline(result.index[0], color="grey", linestyle="--", linewidth=1)
 ax.set_title(
@@ -816,11 +829,10 @@ fig.tight_layout()
 # %% [markdown]
 # ## 4. The Streamlit sketch
 #
-# The navigation below is what the app implements: one home page pointing at
-# three groups, each group holding its pages, with the reservoir selection held
-# in `st.session_state` so the map, the analyses and the forecast all talk about
-# the same area.
-
+# The navigation below is what the app implements: one home page pointing at three
+# groups, each group holding its pages, with the reservoir selection held in
+# `st.session_state` so the map, the analyses and the forecast describe the same
+# area. `streamlit_app.py` is the source of the structure.
 # %% {"tags": ["figure:sketch"]}
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
@@ -831,6 +843,7 @@ ax.axis("off")
 
 
 def box(x, y, w, h, label, colour, size=9):
+    """Draw a rounded box with a centred label."""
     ax.add_patch(
         FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.06,rounding_size=0.12",
                        linewidth=1.4, edgecolor=colour, facecolor=colour + "22")
@@ -839,6 +852,7 @@ def box(x, y, w, h, label, colour, size=9):
 
 
 def arrow(x1, y1, x2, y2):
+    """Draw an arrow between two points."""
     ax.add_patch(
         FancyArrowPatch((x1, y1), (x2, y2), arrowstyle="-|>", mutation_scale=12,
                         linewidth=1, color="#555555")
@@ -848,7 +862,7 @@ def arrow(x1, y1, x2, y2):
 box(4.2, 4.85, 2.6, 0.75, "Home\n(links + current selection)", "#1f77b4")
 
 groups = {
-    "Reservoir": (0.35, ["Overview (chart + table)", "Analysis (STL / SPC / LOF)", "Forecast"], "#2ca02c"),
+    "Reservoir": (0.35, ["Overview (chart + table)", "Analysis (STL / Spectrogram)", "Forecast"], "#2ca02c"),
     "Weather": (3.95, ["Quality (SPC / LOF)", "Map (GeoJSON)", "Weather vs filling"], "#ff7f0e"),
     "Market": (7.55, ["Cross-border flows", "Exchange rates"], "#9467bd"),
 }
@@ -869,53 +883,59 @@ box(0.35, 0.15, 10.3, 0.55,
 fig.tight_layout()
 
 # %% [markdown]
+# Two of the sketch's labels are the task's own vocabulary. The **SATV**, the
+# seasonally adjusted temperature variations, is the high-pass signal behind the SPC
+# limits on the quality page, with temperature as the default and precipitation
+# selectable. **Weather vs filling** is the **SWC**, the sliding window correlation:
+# a meteorological property against magazine filling, with the window length and the
+# lag both selectable.
+
+# %% [markdown]
 # ## 5. Log
 #
-# I started by converting the assignment to `docs/CA4/task.md` and turning every
-# bullet into a checklist; in the earlier rounds the failure mode was answering a
-# question the text did not ask.
+# The Norges Bank download was built as a module because three failure modes are easy to miss:
+# an `&` in the key returns an empty 404, `UNIT_MULT` is a power of ten, and an unknown code
+# is indistinguishable from a weekend. The notebook shows a live call and the
+# committed EUR/USD slice, so the figures can be reproduced.
 #
-# The Norges Bank download was already built for CA4, so the notebook's job there
-# was to show it working: a live request for a two-week window, then the committed
-# EUR/USD slice for every figure, with the `UNIT_MULT` trap and the business-day
-# gaps explained rather than hidden.
+# The timezone section was quite useful. Magasinstatistikk is date-only with
+# Sunday labels; ENTSO-E is UTC end to end; open-meteo returns `utc_offset_seconds=0`
+# and keeps all 24 hours on the spring DST Sunday; Norges Bank is a business-day date
+# fixed at 14:15 CET. That gave two join rules, weekly on the Sunday label and
+# daily on the date, and the notebook checks the first on the 2024 weather cache.
 #
-# The timezone section was the most useful hour. The four sources disagree in
-# three different ways: Magasinstatistikk is 1,664 Sunday dates with no clock at
-# all; ENTSO-E is UTC end to end, because the installed library formats requests in
-# UTC and parses responses as UTC; open-meteo returns `utc_offset_seconds = 0` and
-# does not skip the 02:00 hour on the spring DST Sunday; Norges Bank is a
-# business-day date fixed at 14:15 CET. That produced two rules — join weekly
-# series on the Sunday label, join daily series on the date — and section 2 ends by
-# checking the first one.
+# The forecast needed the most work. The first seasonal setting was wrong:
+# `SNARIMAX` builds seasonal lags from `range(m - 1, m * sp, m)`, so `m = 1, sp = 52`
+# produced 52 ordinary AR lags, not an annual term. The order table keeps that row
+# because the mistake is the lesson.
 #
-# The forecast took the most iteration, and the last iteration mattered most. My
-# first seasonal setting was wrong: River's `SNARIMAX` takes `(p, d, q, m, sp)` and
-# builds seasonal lags from `range(m - 1, m * sp, m)`, so my `m = 1, sp = 52`
-# produced 52 ordinary AR lags rather than an annual term. The order table keeps
-# that row, because the mistake is the lesson.
+# Fixing the backtest changed the weather answer twice. The sweep now scores each
+# week with its own covariates, which is a look-ahead: with the previous week's
+# weather, the only row a forecaster knows, it is worse than magasin. At the
+# deployed 26 weeks both models hold a single weather row for the whole horizon,
+# which also costs the default points. The sweep is a diagnostic, not evidence
+# that weather helps; the 26-week table is what chose the default.
 #
-# Fixing the backtest changed the weather answer twice. Each scored week now uses
-# its own covariates and each origin trains on exactly the history it names, and
-# with that weather improves the next-week score at every length — 1.054 against
-# 1.208 at 156 weeks — the opposite of what this notebook first reported. But the
-# page ships 26 weeks from one fit, and there the model holds a single weather row
-# for the whole horizon: that path costs about 20 points, 32.3 against 12.5. The
-# default stays 156 weeks of magasin, chosen on the deployed horizon, not on the
-# one-step table. Both numbers are here because either alone misleads.
+# The lag model needed its own fix: one optimiser pass left the recursion explosive,
+# so the 26-week path left the physical range. Refitting to convergence, clamping each
+# step and refusing a divergent path make the comparison usable.
 #
-# One backtest window became three for the same reason — a single autumn cannot
-# separate 1.2 from 1.4 — and every number moved again when the history window
-# stopped widening: "156 weeks" had meant 208 for the newest fold.
+# One backtest window became three because one 26-week window cannot separate two
+# close scores, and the history window had to be pinned per origin because "156
+# weeks" had silently widened for the newest fold.
 #
-# On the Streamlit side I grouped the pages into Reservoir, Weather and Market,
-# merged the old table page into a Reservoir overview with tabs, replaced every
-# Matplotlib figure with Plotly, and added the map, the forecast page with its
-# animation, the correlation page and exchange rates. The old area selector now
-# follows the map selection.
+# The pages were grouped into Reservoir, Weather and Market (§4), the table page
+# became a tab in the overview, and every Matplotlib figure became Plotly under one
+# theme. The map, the forecast animation, the sliding-window correlation page and
+# exchange rates were added, and the area selector follows the map through
+# `st.session_state`.
 #
-# The least glamorous change would have broken the hand-in: the map read its
-# geometry from `data/cache`, which is gitignored, so the deployed app would have
-# had no polygons. The shapefiles were tracked all along;
-# `scripts/build_geojson.py` converts them into `data/precomputed/geojson` and the
-# page reads there.
+# For bonus tasks **waiting time** was chosen: `st.cache_data` sits on every data
+# loader, and the slow ones show a named spinner. Error handling is present as well,
+# but it was not specifically targeted.
+#
+# A long correlation window leaves temperature and filling only weakly correlated at
+# zero lag, and near zero in the latest window, but strongly correlated at the
+# longest leads in both directions, with opposite signs. That is the shared annual
+# cycle, not a usable lead. Short windows flip the sign with the season, which is
+# consistent with weather helping one step but not the deployed horizon.

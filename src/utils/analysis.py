@@ -1,20 +1,15 @@
 """Analysis helpers shared by the CA3 notebook and the Streamlit pages.
 
-One implementation is used by both artifacts:
+One implementation serves both: ``notebooks/CA3/Proj-P3.py`` for the executed
+hand-in notebook and the ``reservoir_analysis`` / ``weather_quality`` pages for
+the app, so the two cannot disagree.
 
-* ``notebooks/CA3/Proj-P3.py`` imports the four public functions for the
-  executed hand-in notebook;
-* ``src/streamlit/pages/reservoir_analysis.py`` and ``weather_quality.py``
-  import the same functions for the two CA3 pages.
+The functions are independent of Streamlit and of file paths: they take a pandas
+Series with a DatetimeIndex and return a Matplotlib figure plus plain pandas
+objects. The caller supplies the data and renders the result.
 
-The functions are deliberately independent of Streamlit and of any file paths:
-they take a pandas Series with a DatetimeIndex and return a Matplotlib figure
-plus plain pandas objects. The caller decides where the data come from and how
-the result is rendered.
-
-CRS: none. Every function here works on an area-mean time series, never on
-coordinates. The spatial work (EPSG:25833 -> EPSG:3035 sampling -> EPSG:4326
-for the weather API) lives in ``notebooks/CA3``; see ``docs/CA3/crs.md``.
+They work on an area-mean series, never on coordinates; the spatial work lives in
+``notebooks/CA3`` (see ``docs/CA3/crs.md``).
 """
 
 from __future__ import annotations
@@ -31,7 +26,7 @@ from sklearn.neighbors import LocalOutlierFactor
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tsa.seasonal import STL
 
-MAD_TO_SD = 1.4826
+MAD_TO_SD = 1.4826 # 1.4826 * MAD is the standard deviation for normal data
 
 
 def _as_series(series: pd.Series) -> pd.Series:
@@ -456,9 +451,8 @@ def sliding_correlation(
 
     ``lag`` is in weeks and applies to ``driver``: a positive lag correlates the
     target with the driver *earlier* in time, i.e. it tests whether weather leads
-    the filling. The window is the number of weeks in each correlation, and a
-    window shorter than a year cannot resolve an annual cycle — the page says so
-    rather than hiding it.
+    the filling. The window is the number of weeks in each correlation; a window
+    shorter than a year cannot resolve an annual cycle.
     """
     if window < 8:
         raise ValueError("window must be at least 8 weeks")

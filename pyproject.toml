@@ -54,7 +54,7 @@ dependencies = [
 package = true
 
 [tool.setuptools]
-packages = ["src", "src.streamlit", "src.streamlit.pages", "src.utils"]
+packages = ["src", "src.streamlit", "src.streamlit.pages", "src.utils", "src.utils.compression"]
 package-dir = { "src" = "src" }
 
 [dependency-groups]

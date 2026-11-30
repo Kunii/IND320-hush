@@ -11,6 +11,8 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+from src.utils import plot_theme  # noqa: F401  (sets the Plotly default template)
+
 from src.utils.analysis import spectrogram_grid, stl_components
 from src.utils.magasin import AREA_TYPES, area_numbers_for, filling_series, load_all
 
@@ -29,15 +31,25 @@ def render_area_selector() -> tuple[str, int]:
     """
     selection = st.session_state.get("selected_area")
     if selection != st.session_state.get("_applied_area"):
-        st.session_state["_applied_area"] = selection
         if isinstance(selection, str) and selection in WATER_AREA_NUMBERS:
             st.session_state["ca3_analysis_area_type"] = "VASS"
             st.session_state["ca3_analysis_area_number_VASS"] = WATER_AREA_NUMBERS[selection]
-        elif isinstance(selection, str) and selection.upper().startswith("NO"):
-            number = selection.upper().removeprefix("NO")
-            if number.isdigit():
-                st.session_state["ca3_analysis_area_type"] = "EL"
-                st.session_state[f"ca3_analysis_area_number_EL"] = int(number)
+            st.session_state["_applied_area"] = selection
+        elif isinstance(selection, str):
+            token = selection.upper().replace(" ", "")
+            if token in {"NO", "NO0"}:
+                # NO 0 is the national aggregate; it is not EL area 0.
+                st.session_state["ca3_analysis_area_type"] = "NO"
+                st.session_state["ca3_analysis_area_number_NO"] = 0
+                st.session_state["_applied_area"] = selection
+            elif token.startswith("NO") and token[2:].isdigit():
+                number = int(token[2:])
+                if number in area_numbers_for(load_all(), "EL"):
+                    st.session_state["ca3_analysis_area_type"] = "EL"
+                    st.session_state[f"ca3_analysis_area_number_EL"] = number
+                    st.session_state["_applied_area"] = selection
+        else:
+            st.session_state["_applied_area"] = selection
 
     area_type = st.radio(
         "Area type",
@@ -50,7 +62,7 @@ def render_area_selector() -> tuple[str, int]:
     area_number = st.selectbox(
         "Area",
         options=numbers,
-        format_func=lambda value: f"Area {int(value)}",
+        format_func=lambda value: f"{area_type} {int(value)}",
         key=f"ca3_analysis_area_number_{area_type}",
     )
     return area_type, int(area_number)
@@ -101,8 +113,18 @@ def render_stl(series) -> None:
             go.Scatter(x=components.index, y=components[column], mode="lines", name=column),
             row=row, col=1,
         )
-    fig.update_layout(height=760, showlegend=False)
+    fig.update_layout(
+        height=760,
+        showlegend=False,
+        title="Weekly filling, fraction of capacity",
+    )
     st.plotly_chart(fig, width="stretch")
+    st.caption(
+        "All four panels show the same quantity — filling as a fraction of "
+        "capacity — but each panel has its own y-scale, so compare shapes rather "
+        "than amplitudes. The trend and the annual cycle are fitted components, "
+        "not data."
+    )
 
     left, middle, right = st.columns(3)
     left.metric(
@@ -183,13 +205,14 @@ def render_spectrogram(series) -> None:
             x=dates,
             y=frequencies,
             z=power_db,
-            colorscale="Viridis",
-            colorbar={"title": "Power [dB]"},
+            colorscale=list(plot_theme.POWER_SCALE),
+            colorbar={"title": "Power [dB]", "thickness": 14},
             hovertemplate="%{x|%Y-%m-%d}<br>%{y:.4f} cycles/week<br>%{z:.1f} dB<extra></extra>",
         )
     )
     fig.update_layout(
         height=520,
+        title="Power by frequency and time",
         xaxis_title="Date",
         yaxis_title="Frequency [cycles/week]",
     )
@@ -198,12 +221,13 @@ def render_spectrogram(series) -> None:
     left, middle, right = st.columns(3)
     left.metric("Segments", f"{len(dates):,}")
     middle.metric(
-        "Frequency resolution",
-        f"{frequencies[1] - frequencies[0]:.4f} cycles/week",
+        "Frequency step [cycles/week]",
+        f"{frequencies[1] - frequencies[0]:.4f}",
+        help="Distance between adjacent rows of the heat map.",
     )
     right.metric(
-        "Annual cycle",
-        "0.0192 cycles/week",
+        "Annual band [cycles/week]",
+        "0.0192",
         help="1/52: where the yearly draw-down and refill appears.",
     )
 
@@ -245,7 +269,7 @@ def main() -> None:
 
     st.caption(
         f"{area_type} {area_number}: {len(series):,} weekly observations. "
-        "Filling is the NVE `fyllingsgrad` fraction."
+        "Filling is NVE's filling fraction (fyllingsgrad), 0–1 of capacity."
     )
 
     # st.tabs keeps both analyses on one page, as required by the task.

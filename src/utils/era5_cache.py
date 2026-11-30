@@ -190,7 +190,9 @@ def parity_round(
 
     Averaging rounded values is not the same as averaging raw ones: for a
     thousand points the annual precipitation total moves by ~1.1 %, because
-    every point is first snapped to the 0.1 mm grid the API returns.
+    every point is first snapped to the 0.1 mm grid the API returns. Measured
+    2024, NO3, 1000 points: temperature bias −0.007 K (max 0.015 K),
+    precipitation identical.
     """
     return np.round(temperature, 1), np.round(precipitation, 1)
 
@@ -327,12 +329,9 @@ def build_area_cache(
         open-meteo's ``cell_selection`` for point translation (``"land"`` or
         ``"nearest"``).
     parity:
-        Points mode only. Round every point to open-meteo's one-decimal output
-        *before* averaging, which reproduces the API series instead of the
-        raw ERA5 field. Measured 2024, NO3, 1000 points: temperature bias
-        −0.007 K (max 0.015 K), precipitation identical. Without it the annual
-        precipitation total is 1.1 % high, because averaging unrounded values
-        is not the same as averaging the API's rounded ones.
+        Points mode only: round every point to open-meteo's one decimal
+        *before* averaging, so the result reproduces the API series instead of
+        the raw ERA5 field. :func:`parity_round` has the measured effect.
     output_dir:
         Where the parquet goes; ``data/cache`` by default. The app's caches
         live in ``data/precomputed/weather``.
@@ -389,8 +388,7 @@ def build_area_cache(
                 points, data, model_elevation, cell_selection
             )
             if parity:
-                # open-meteo writes one decimal per point; averaging the
-                # rounded values is not the same as averaging the raw field.
+                # Round per point before averaging, as the API does.
                 temperature, precipitation = parity_round(temperature, precipitation)
             weights = None
             count = len(meta)

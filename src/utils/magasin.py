@@ -1,8 +1,8 @@
 """Data access for the NVE Magasinstatistikk API.
 
-The Streamlit pages import this module instead of reading ``reservoirs.csv``.
-The NVE endpoint has no date-range parameters, so the full response is cached
-once and the pages materialise only the interval selected in the UI.
+The Streamlit pages read this module instead of ``reservoirs.csv``. The NVE
+endpoint has no date-range parameters, so the full response is cached once and
+the pages materialise only the interval selected in the UI.
 """
 
 from __future__ import annotations
@@ -54,12 +54,13 @@ REQUIRED_COLUMNS = (
     *MEASUREMENT_COLUMNS,
 )
 
-# Reuse the parquet cache produced by the notebook when it exists.
+# Local parquet cache written by the notebook. Stale by nature, and only read
+# when the committed snapshot is absent.
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PARQUET_CACHE = REPO_ROOT / "data" / "cache" / "magasinstatistikk.parquet"
 
-# Committed full-history snapshot: the local cache above can be stale, and the
-# live endpoint is not available to a fresh clone or an offline test run.
+# Committed full-history snapshot: readable offline, so a fresh clone and the
+# test run need no network.
 SNAPSHOT_PATH = (
     REPO_ROOT
     / "data"
@@ -70,10 +71,7 @@ SNAPSHOT_PATH = (
 
 
 def _coerce_types(frame: pd.DataFrame) -> pd.DataFrame:
-    """
-    Some pre-processing.
-    Validate, type-cast and sort a Magasinstatistikk DataFrame.
-    """
+    """Validate, type-cast and sort a Magasinstatistikk DataFrame."""
     
     missing = sorted(set(REQUIRED_COLUMNS) - set(frame.columns))
     
@@ -140,11 +138,7 @@ def load_all() -> pd.DataFrame:
 
 
 def filter_by_months(df: pd.DataFrame, months: int) -> pd.DataFrame:
-    """
-    Keep the first ``months`` months, starting from the first month in the data.
-
-    The endpoint is inclusive, matching the P1 ``ReservoirData`` behaviour.
-    """
+    """Keep the first ``months`` months of data, end month included."""
     if months < 1:
         raise ValueError("months must be at least 1")
     if "date" not in df.columns:
@@ -157,13 +151,7 @@ def filter_by_months(df: pd.DataFrame, months: int) -> pd.DataFrame:
 
 @st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
 def load_interval(months: int) -> pd.DataFrame:
-    """
-    Return only the selected download interval.
-
-    Caching is keyed on ``months``, so moving the slider gives a fast lookup
-    for intervals that have already been used while still controlling how much
-    data each page receives.
-    """
+    """Return only the selected download interval."""
     return filter_by_months(load_all(), months)
 
 
@@ -178,8 +166,7 @@ def filling_series(area_type: str, area_number: int) -> pd.Series:
     """Return the weekly filling series for one Magasinstatistikk area.
 
     The index is made regular (``asfreq('7D')`` plus interpolation) because STL
-    and the spectrogram need evenly spaced weeks. The series is keyed by area,
-    not by coordinate — ``docs/CA3/crs.md`` has the details.
+    and the spectrogram need evenly spaced weeks.
     """
     frame = load_all()
     subset = frame.loc[

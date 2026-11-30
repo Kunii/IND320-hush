@@ -55,6 +55,112 @@ MIN_BACKTEST_WEEKS = 26
 SOURCES: tuple[str, ...] = ("magasin", "weather", "rates")
 MODELS: tuple[str, ...] = ("lag", "snarimax")
 
+LAG_EPOCHS = 500
+"""Ordered passes over the training rows for the ``"lag"`` fit.
+
+River's ``LinearRegression`` optimiser is stochastic gradient descent, so a
+single pass over ~100 rows stops far from the least-squares solution. Measured
+at 40 origins, 26-week MAE falls 18.666 -> 18.334 -> 18.183 for 100 / 250 / 500
+passes, so the fit is run to convergence. The passes are in time order with no
+shuffle, which keeps the fit deterministic and reproduces the 2026-11-28
+measurement (raw AR sum 0.876, companion radius 0.9974 — marginally stable, see
+:func:`_lag_stability`).
+"""
+
+CLAMP_BOUNDS: tuple[float, float] = (0.0, 100.0)
+"""The physically possible range of the target: percent of registered capacity."""
+
+UNSTABLE_LIMIT_PCT = 1000.0
+"""Raw predictions beyond this many percent of capacity are refused, not clamped.
+
+Ten times the physical range and five times the worst mild overshoot measured on
+the 1,664-week snapshot (203 %), so a legitimate path can never reach it while a
+diverged recursion (NO2 / 1040 weeks / 52 lags reaches -1.8e202) always does.
+Clamping such a path would draw 26 weeks of 0.0 %, a plausible-looking false
+chart; :class:`UnstableForecastError` names the configuration instead.
+"""
+
+
+class UnstableForecastError(ValueError):
+    """A forecast whose raw arithmetic diverged and must not be drawn.
+
+    Raised instead of clamping when a raw prediction is non-finite or lies
+    beyond ``UNSTABLE_LIMIT_PCT``: past that point the numbers are an artefact of
+    an unstable fit, not a filling. The message names the area and settings so
+    the caller can say what to change.
+    """
+
+
+@dataclass(frozen=True)
+class ClampedPath:
+    """A forecast path with the clamp it went through.
+
+    ``values`` is the path the caller should draw and score. ``clamped_weeks``
+    counts the steps the clamp actually moved, and ``raw_min_pct`` /
+    ``raw_max_pct`` are the extremes *before* clamping, so a caption can say how
+    far the raw model reached. It behaves enough like an array (``len``,
+    indexing, iteration, ``np.asarray``) that callers which only need the values
+    keep working.
+    """
+
+    values: np.ndarray
+    clamped_weeks: int = 0
+    raw_min_pct: float | None = None
+    raw_max_pct: float | None = None
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray:
+        values = np.asarray(self.values, dtype=dtype)
+        return values.copy() if copy else values
+
+    def __len__(self) -> int:
+        return len(self.values)
+
+    def __getitem__(self, key: Any) -> Any:
+        return self.values[key]
+
+    def __iter__(self):
+        return iter(self.values)
+
+
+def _settings_text(context: dict[str, Any] | None) -> str:
+    """``k=v`` list for an error message, empty when no context was given."""
+    if not context:
+        return "settings not supplied"
+    return ", ".join(f"{key}={value}" for key, value in context.items())
+
+
+def _reject_unstable(value: float, context: dict[str, Any] | None) -> None:
+    """Raise :class:`UnstableForecastError` if ``value`` is not a filling."""
+    if np.isfinite(value) and abs(value) <= UNSTABLE_LIMIT_PCT:
+        return
+    area = "unknown" if not context else context.get("area", "unknown")
+    model = "unknown" if not context else context.get("model", "unknown")
+    raise UnstableForecastError(
+        f"Numerically unstable {model} forecast for area {area}: the raw "
+        f"prediction of {value!r} % of capacity is outside "
+        f"+/-{UNSTABLE_LIMIT_PCT:g} % ({_settings_text(context)}). Shorten "
+        "history_weeks, use fewer or shorter lags, or choose another model."
+    )
+
+
+def _clamp_path(
+    raw: Sequence[float], context: dict[str, Any] | None = None
+) -> ClampedPath:
+    """Clamp a whole raw path to :data:`CLAMP_BOUNDS`, refusing divergence."""
+    values = np.asarray(raw, dtype=float)
+    for value in values:
+        _reject_unstable(float(value), context)
+    clamped = np.clip(values, *CLAMP_BOUNDS)
+    if values.size == 0:
+        return ClampedPath(values=clamped)
+    return ClampedPath(
+        values=clamped,
+        clamped_weeks=int(np.count_nonzero(clamped != values)),
+        raw_min_pct=float(values.min()),
+        raw_max_pct=float(values.max()),
+    )
+
+
 EXOGENOUS_BY_SOURCE: dict[str, tuple[str, ...]] = {
     "weather": ("temperature", "precipitation"),
     "rates": ("eur_nok",),
@@ -99,26 +205,30 @@ origins for the 26-week column:
 
     history  sources          1-step MAE  26-step MAE
     156      magasin          1.208       12.513   <- default
-    156      magasin+weather  1.054       32.269
-    260      magasin          1.219       14.605
-    260      magasin+weather  1.062       30.968
-    520      magasin          1.236       16.776
-    520      magasin+weather  1.081       30.805
+    156      magasin+weather  1.054       20.990
+    260      magasin          1.219       14.595
+    260      magasin+weather  1.062       21.024
+    520      magasin          1.236       16.698
+    520      magasin+weather  1.081       21.217
 
-Weather *does* help the next-week score once each week is predicted with its own
-covariates (1.054 against 1.208): the 2026-11-26 table above was scoring every
-week with the previous week's covariates, which made the weather block stale by
-construction.
+Weather's apparent next-week gain is the scored week's own weather. Re-measured
+2026-11-29 with the covariate a forecaster can actually hold — the previous
+week's row — it is **1.2408** against **1.2085** for magasin alone, so the 1.054
+above is a look-ahead of 0.186 points (15%) and not a covariate advantage.
+The 2026-11-26 table was scoring every week with the *previous* week's
+covariates, which made the weather block stale by construction; the 1.054 here
+gives each scored week its own, which is not knowable when the forecast is made.
+Either way the default stays 156 weeks of magasin, and weather is not the reason.
 The default is still 156 weeks of magasin because the 26-week number is the
 horizon the page ships and there weather costs 20 points —
 ``_snarimax_forecast`` holds a single weather row for all 26 future weeks, which
 is wrong across seasons. Fixing that future path is deferred; until then the
 one-step winner is not the deployable winner.
 
-``"exog": ()`` is what the page's variable multiselect starts from. The function
-default is ``None``, meaning every variable of the selected sources, so a source
-selection cannot leave its covariate unused; ``()`` still means "none" and is
-passed explicitly.
+The page selects sources, not individual variables: it passes ``exog=None``,
+meaning every variable of the selected sources, so a source selection cannot
+leave its covariate unused. ``"exog": ()`` still means "no exogenous block"
+and stays available to a caller that wants one.
 """
 
 DEFAULT_HISTORY_WEEKS: int = int(DEFAULT_SETTINGS["history_weeks"])
@@ -355,17 +465,94 @@ def _fit_lag(
     series: pd.Series,
     lags: Sequence[int],
     exog: pd.DataFrame,
-    *,
-    l2: float = 0.1,
 ) -> tuple[preprocessing.StandardScaler, linear_model.LinearRegression]:
-    """Fit the lagged linear model, in time order, through River."""
+    """Fit the lagged linear model through River, run to convergence.
+
+    The scaler is learned once over every training row, and the model then sees
+    :data:`LAG_EPOCHS` ordered passes over those same rows (no shuffle). One
+    behaviour, every caller: River's single-pass SGD stopped far from the
+    least-squares solution, and on the default nine lags that fit had a raw AR
+    sum of 2.283 and a companion radius of 1.0429 — a recursion with no fixed
+    point. The converged fit reads 0.876 and 0.9974.
+
+    The one-step diagnostic moves with it (lag, 156 weeks of magasin, three
+    26-week folds: MAE 9.8048 -> about 1.555). That is intended: a hidden
+    cheaper fit would make the diagnostic grade a model the app no longer ships,
+    which is the mismatch this fix exists to remove. Its numbers are regenerated
+    in the notebook and docs.
+    """
     scaler = preprocessing.StandardScaler()
-    model = linear_model.LinearRegression(l2=l2)
+    model = linear_model.LinearRegression(l2=0.0)
     xs, ys, _ = _training_rows(series, lags, exog)
-    for x, y in zip(xs, ys):
+    for x in xs:
         scaler.learn_one(x)
-        model.learn_one(scaler.transform_one(x), y)
+    for _ in range(LAG_EPOCHS):
+        for x, y in zip(xs, ys):
+            model.learn_one(scaler.transform_one(x), y)
     return scaler, model
+
+
+def _lag_stability(
+    scaler: preprocessing.StandardScaler,
+    model: linear_model.LinearRegression,
+    lags: Sequence[int],
+) -> dict[str, float]:
+    """Raw-scale autoregressive sum and companion-matrix spectral radius.
+
+    Both are read off the *fitted* objects: River stores standardised weights, so
+    each weight is divided by the standard deviation the scaler learned for that
+    column to recover the coefficient the recursion actually applies to a
+    filling. The AR sum is their total — above 1.0 the recursion has no fixed
+    point — and the spectral radius is the largest modulus eigenvalue of the
+    companion matrix; below 1.0 the recursion decays.
+
+    The coefficients sit at their real exponents: with lags ``(1, 2, 3, 4, 6, 8,
+    13, 26, 52)`` the matrix is 52 x 52 and the gaps (5, 7, 9-12, 14-25, ...) are
+    zero rows. Reading the nine coefficients as consecutive lags 1-9 would be a
+    different, smaller polynomial and is not what the recursion does.
+
+    The converged fit is only *marginally* stable: the default NO3 fit reads
+    0.9974, and across the 14 scoring windows the radius spans 0.9751-1.0418
+    with **7 of 14 above 1.0** — those windows' recursion grows. A radius near
+    or above 1 is exactly why :data:`UNSTABLE_LIMIT_PCT` and the clamp to
+    :data:`CLAMP_BOUNDS` exist rather than a bare recursive path.
+    """
+    std = {
+        name: float(np.sqrt(var)) if var > 0 else 1.0
+        for name, var in scaler.vars.items()
+    }
+    coefficients = [
+        float(model.weights.get(f"lag_{lag}", 0.0)) / std.get(f"lag_{lag}", 1.0)
+        for lag in lags
+    ]
+    ar_sum = float(sum(coefficients))
+
+    order = max(lags) if lags else 0
+    if order == 0:
+        return {"ar_sum": ar_sum, "spectral_radius": 0.0}
+    companion = np.zeros((order, order))
+    for coefficient, lag in zip(coefficients, lags):
+        companion[0, lag - 1] = coefficient
+    for index in range(1, order):
+        companion[index, index - 1] = 1.0
+    radius = float(np.max(np.abs(np.linalg.eigvals(companion))))
+    return {"ar_sum": ar_sum, "spectral_radius": radius}
+
+
+def _lag_context(
+    area: str,
+    history_weeks: int,
+    horizon_weeks: int,
+    lags: Sequence[int],
+) -> dict[str, Any]:
+    """The settings a divergence message has to name."""
+    return {
+        "area": area,
+        "model": "lag",
+        "history_weeks": int(history_weeks),
+        "horizon_weeks": int(horizon_weeks),
+        "lags": tuple(lags),
+    }
 
 
 def _lag_forecast(
@@ -375,8 +562,17 @@ def _lag_forecast(
     exog: pd.DataFrame,
     scaler: preprocessing.StandardScaler,
     model: linear_model.LinearRegression,
-) -> np.ndarray:
+    *,
+    context: dict[str, Any] | None = None,
+) -> ClampedPath:
     """Recursive multi-step forecast: each prediction feeds the next feature row.
+
+    Every raw prediction is clamped to :data:`CLAMP_BOUNDS` *before* it is
+    appended to the history, so the state the recursion reads back is a filling
+    and the path that is drawn is the path that was scored. A raw prediction
+    that is non-finite or beyond ``UNSTABLE_LIMIT_PCT`` is refused with
+    :class:`UnstableForecastError` rather than clamped: 26 weeks of 0.0 % would
+    be a plausible-looking chart of a diverged fit.
 
     Exogenous values beyond the available history are held at their last
     observed level. That is a deliberate, stated assumption rather than an
@@ -385,14 +581,25 @@ def _lag_forecast(
     """
     history = series.copy()
     last_exog = exog.dropna().iloc[-1] if not exog.dropna().empty else None
+    raw_values: list[float] = []
     predictions: list[float] = []
     for _ in range(horizon):
         stamp = history.index[-1] + pd.Timedelta(weeks=1)
         row = _feature_row(history, stamp, lags, last_exog)
-        value = float(model.predict_one(scaler.transform_one(row)))
+        raw = float(model.predict_one(scaler.transform_one(row)))
+        _reject_unstable(raw, context)
+        raw_values.append(raw)
+        value = float(np.clip(raw, *CLAMP_BOUNDS))
         predictions.append(value)
         history.loc[stamp] = value
-    return np.asarray(predictions)
+    raw = np.asarray(raw_values, dtype=float)
+    clamped = np.asarray(predictions, dtype=float)
+    return ClampedPath(
+        values=clamped,
+        clamped_weeks=int(np.count_nonzero(clamped != raw)),
+        raw_min_pct=float(raw.min()) if raw.size else None,
+        raw_max_pct=float(raw.max()) if raw.size else None,
+    )
 
 
 def _snarimax_forecast(
@@ -401,7 +608,10 @@ def _snarimax_forecast(
     order: tuple[int, int, int, int, int],
     exog: pd.DataFrame | None = None,
     future_exog: Sequence[Any] | None = None,
-) -> np.ndarray:
+    *,
+    context: dict[str, Any] | None = None,
+    clamp: bool = True,
+) -> ClampedPath:
     """Forecast with River's SNARIMAX, one call for the whole horizon.
 
     ``order`` is ``(p, d, q, m, sp)`` — autoregressive, differencing and moving
@@ -412,8 +622,12 @@ def _snarimax_forecast(
 
     SNARIMAX accepts exogenous features through ``learn_one(y, x)`` and
     ``forecast(horizon, xs)``, so the weather block goes in as a dictionary per
-    week. Weeks without a covariate are skipped rather than fed zeros: a zero
-    temperature is a lie, and the model would learn from it.
+    week. A week whose covariate row is incomplete is learned **without**
+    covariates rather than with zeros — a zero temperature is a lie — and is
+    never dropped from the target stream: SNARIMAX differences consecutive
+    ``learn_one`` calls, so skipping a week hands it a multi-week change labelled
+    ``y-1``. On the committed snapshot a four-week hole turned a 2.97-point
+    weekly change into a 16.47-point "weekly" one.
 
     ``future_exog`` supplies one covariate row per forecast week. The rolling
     backtest passes the scored week's own row, which is the whole point of a
@@ -423,6 +637,12 @@ def _snarimax_forecast(
     ``None`` and holds the last observed row for every future week, the same
     stated assumption the recursive lag model makes, and the reason a weather run
     is reported with ``exog_last_observation`` in ``Forecast.meta``.
+
+    The returned array is clamped once, at the end, to :data:`CLAMP_BOUNDS`, with
+    the same non-finite / ``UNSTABLE_LIMIT_PCT`` refusal the lag model applies.
+    ``clamp=False`` is the frozen one-step diagnostic
+    :func:`backtest` uses: a single next-week value is not a path, and clamping
+    it would censor the error rather than report it.
     """
     p, d, q, m, sp = order
     model = time_series.SNARIMAX(p=p, d=d, q=q, m=m, sp=sp)
@@ -432,13 +652,17 @@ def _snarimax_forecast(
         rows = exog.reindex(series.index)
 
     for stamp, value in series.items():
-        if rows is not None:
-            row = rows.loc[stamp]
-            if row.isna().any():
-                continue
-            model.learn_one(float(value), x=row.to_dict())
-        else:
+        if rows is None:
             model.learn_one(float(value))
+            continue
+        row = rows.loc[stamp]
+        if row.isna().any():
+            # The covariates are unknown for this week; the target is not, and a
+            # differenced model must see every week. Dropping the row would make
+            # the next value a multi-week difference read as a one-week one.
+            model.learn_one(float(value))
+        else:
+            model.learn_one(float(value), x=row.to_dict())
 
     if future_exog is not None and rows is None:
         raise ValueError("future_exog needs an exog block that was fitted on")
@@ -459,7 +683,14 @@ def _snarimax_forecast(
     values = []
     for item in model.forecast(horizon, xs=future):
         values.append(float(item[1]) if isinstance(item, tuple) else float(item))
-    return np.asarray(values)
+    if not clamp:
+        raw = np.asarray(values, dtype=float)
+        return ClampedPath(
+            values=raw,
+            raw_min_pct=float(raw.min()) if raw.size else None,
+            raw_max_pct=float(raw.max()) if raw.size else None,
+        )
+    return _clamp_path(values, context)
 
 
 def forecast_filling(
@@ -551,9 +782,30 @@ def forecast_filling(
 
     if model == "lag":
         scaler, fitted = _fit_lag(window, lags, exog_frame)
-        mean = _lag_forecast(window, horizon, lags, exog_frame, scaler, fitted)
+        path = _lag_forecast(
+            window,
+            horizon,
+            lags,
+            exog_frame,
+            scaler,
+            fitted,
+            context=_lag_context(area, len(window), horizon, lags),
+        )
     else:
-        mean = _snarimax_forecast(window, horizon, snarimax_order, exog_frame)
+        path = _snarimax_forecast(
+            window,
+            horizon,
+            snarimax_order,
+            exog_frame,
+            context={
+                "area": area,
+                "model": "snarimax",
+                "history_weeks": len(window),
+                "horizon_weeks": horizon,
+                "order": tuple(snarimax_order),
+            },
+        )
+    mean = path.values
 
     last = window.index[-1]
     index = pd.DatetimeIndex(
@@ -593,6 +845,9 @@ def forecast_filling(
         "as_of": None if as_of is None else str(pd.Timestamp(as_of).date()),
         "last_observation": str(last.date()),
         "lags": tuple(lags),
+        "clamped_weeks": int(path.clamped_weeks),
+        "raw_min_pct": path.raw_min_pct,
+        "raw_max_pct": path.raw_max_pct,
     }
     return Forecast(index=index, mean=mean, history=window, metrics=metrics, meta=meta)
 
@@ -677,6 +932,7 @@ def backtest(
                         future_exog=(
                             [exog_row.to_dict()] if exog_row is not None else None
                         ),
+                        clamp=False,
                     )[0]
                 )
             errors.append(prediction - float(series.iloc[position]))
@@ -715,6 +971,7 @@ def multi_step_backtest(
     snarimax_order: tuple[int, int, int, int, int] = DEFAULT_SETTINGS["snarimax_order"],
     window_weeks: int = 78,
     step_weeks: int = 4,
+    as_of: str | pd.Timestamp | None = None,
 ) -> dict[str, Any]:
     """Score the forecast the app actually ships: a whole horizon from one fit.
 
@@ -733,16 +990,35 @@ def multi_step_backtest(
     weather, this therefore measures the held-weather assumption as much as the
     model, which is exactly the behaviour a user of the page gets.
 
+    ``as_of`` truncates the target to weeks on or before it, exactly as
+    :func:`forecast_filling` does, so the origins are the last cutoffs ending
+    ``horizon_weeks`` before that date — a forecast made on ``as_of`` has no
+    actuals inside its own horizon and must not be scored on them.
+
+    Every origin must have its full ``history_weeks`` before it; an origin that
+    would have to train on a shorter window is skipped rather than silently
+    scored with less training than the label claims.
+
+    The path is scored as it is drawn: the clamped one (each recursive lag step
+    is clamped in :func:`_lag_forecast`, the snarimax array once), so the error
+    describes the number the page shows.
+
     Returns pooled ``mae_pct_points`` / ``rmse_pct_points`` /
     ``bias_pct_points`` over every scored week, the ``per_origin_mae`` in the
     same order as ``origins`` (ISO dates of the last observation each fit saw),
-    ``origin_count`` and ``scored_weeks``. Weeks whose covariate is missing are
-    skipped, so ``scored_weeks`` can be smaller than
+    ``origin_count``, ``scored_weeks`` and ``min_as_of`` (the earliest origin,
+    i.e. the earliest date the score actually covers). Weeks whose covariate is
+    missing are skipped, so ``scored_weeks`` can be smaller than
     ``origin_count * horizon_weeks``.
     """
     if model not in MODELS:
         raise ValueError(f"Unknown model {model!r}; use {MODELS}")
     series = load_filling(area, area_type=area_type)
+    if as_of is not None:
+        cutoff = pd.Timestamp(as_of)
+        series = series.loc[series.index <= cutoff]
+        if series.empty:
+            raise ValueError(f"as_of {as_of!r} is before the first observation")
     horizon = max(1, int(horizon_weeks))
     history = int(history_weeks)
     step = max(1, int(step_weeks))
@@ -765,18 +1041,42 @@ def multi_step_backtest(
     errors: list[float] = []
     origins: list[str] = []
     per_origin: list[float] = []
+    short_history = 0
     for number in range(origin_count):
         position = first + number * step
-        training_start = max(0, position - history)
+        if position - history < 0:
+            short_history += 1  # never train on less than the label promises
+            continue
+        training_start = position - history
         train = series.iloc[training_start:position]
         if len(train) <= max(lags):
             continue
         train_exog = exog_frame.iloc[training_start:position]
         if model == "lag":
             scaler, fitted = _fit_lag(train, lags, train_exog)
-            predicted = _lag_forecast(train, horizon, lags, train_exog, scaler, fitted)
+            predicted = _lag_forecast(
+                train,
+                horizon,
+                lags,
+                train_exog,
+                scaler,
+                fitted,
+                context=_lag_context(area, len(train), horizon, lags),
+            )
         else:
-            predicted = _snarimax_forecast(train, horizon, snarimax_order, train_exog)
+            predicted = _snarimax_forecast(
+                train,
+                horizon,
+                snarimax_order,
+                train_exog,
+                context={
+                    "area": area,
+                    "model": "snarimax",
+                    "history_weeks": len(train),
+                    "horizon_weeks": horizon,
+                    "order": tuple(snarimax_order),
+                },
+            )
 
         actual = series.iloc[position : position + horizon].to_numpy()
         block_error = predicted[: len(actual)] - actual
@@ -790,8 +1090,13 @@ def multi_step_backtest(
         per_origin.append(float(np.mean(np.abs(block_error))))
 
     if not errors:
+        hint = (
+            f" {short_history} origin(s) had less than {history} weeks of history."
+            if short_history
+            else ""
+        )
         raise ValueError(
-            "No origin could be scored; shorten the horizon or drop the source."
+            "No origin could be scored; shorten the horizon or drop the source." + hint
         )
     error = np.asarray(errors, dtype=float)
     return {
@@ -803,6 +1108,7 @@ def multi_step_backtest(
         "horizon_weeks": horizon,
         "origins": tuple(origins),
         "origin_count": int(len(origins)),
+        "min_as_of": min(origins),
         "scored_weeks": int(len(error)),
         "mae_pct_points": float(np.abs(error).mean()),
         "rmse_pct_points": float(np.sqrt((error**2).mean())),
@@ -820,6 +1126,7 @@ def sweep(
     sources: Sequence[Sequence[str]] = (("magasin",), ("magasin", "weather")),
     horizon_months: float = 1.0,
     folds: int = 3,
+    snarimax_order: tuple[int, int, int, int, int] = DEFAULT_SETTINGS["snarimax_order"],
 ) -> pd.DataFrame:
     """Measure a grid of settings and return one row per configuration.
 
@@ -827,6 +1134,11 @@ def sweep(
     :data:`DEFAULT_SETTINGS` should carry. One-step scoring is used for every
     setting so the comparison is like-for-like: it is a next-week diagnostic, and
     :func:`multi_step_backtest` is what measures the horizon the page ships.
+
+    ``snarimax_order`` is part of the grid, not an ambient default: it was
+    previously left to :func:`backtest`'s own default, so every ``"snarimax"``
+    row measured the order that was already shipped and the sweep could not have
+    found the order it recommends.
     """
     rows: list[dict[str, Any]] = []
     for model in models:
@@ -843,6 +1155,7 @@ def sweep(
                         history_weeks=history,
                         horizon_months=horizon_months,
                         folds=folds,
+                        snarimax_order=snarimax_order,
                     )
                     error = ""
                 except (ValueError, KeyError) as exc:

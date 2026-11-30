@@ -13,8 +13,8 @@ from src.utils import plot_theme  # noqa: F401  (sets the Plotly default templat
 from src.utils.mongo import get_borders, get_flows, get_pie_totals, get_years
 
 DIRECTIONS = ("Export", "Import")
-PIE_COLORS = {"Export": "#2a9d8f", "Import": "#e76f51"}
-LINE_COLORS = {"Export": "#1f77b4", "Import": "#9ecae1"}
+PIE_COLORS = {"Export": plot_theme.PRIMARY, "Import": plot_theme.ACCENT}
+LINE_COLORS = {"Export": plot_theme.PRIMARY, "Import": plot_theme.ACCENT}
 MONTH_OPTIONS = tuple(range(1, 13))
 
 
@@ -52,7 +52,7 @@ def render_pie(connection: str, year: int) -> None:
         )
     )
     fig.update_layout(
-        title=f"{connection} - {year} (total {total:.2f} TWh)",
+        title=f"{connection} · {year} · {total:.2f} TWh",
         margin={"l": 10, "r": 10, "t": 50, "b": 10},
         height=420,
         showlegend=True,
@@ -119,67 +119,82 @@ def render_line_chart(
     )
 
 
-def render_source_expander(connection: str, year_count: int) -> None:
+def render_source_expander() -> None:
     """Document where the cross-border data come from and how they are stored."""
     with st.expander("Data source and processing"):
         st.markdown(
-            f"""
-            **Source:** ENTSO-E Transparency Platform, *Cross-border physical
-            flows* (document type `A11`, business type `A66`).
-            """
+            "**Source:** ENTSO-E Transparency Platform, *Cross-border physical "
+            "flows* (document type `A11`, business type `A66`). Each observation "
+            "is one border, direction and hour.\n\n"
+            "**Storage:** the CA2 notebook loads the series into MongoDB. Each "
+            "document carries `border`, `year`, `direction`, `timestamp`, "
+            "`quantity` (MW) and `hours`. The yearly pie is a MongoDB "
+            "aggregation — `sum(quantity × hours) / 1e6`, in TWh — so the "
+            "browser receives two totals, not the raw series; the monthly chart "
+            "reads only the selected year and months. Both queries are cached "
+            "for ten minutes."
         )
 
 
 def main() -> None:
-    """Render the two-column cross-border flow view."""
+    """Render the connection controls and the two flow views."""
     st.title("Cross-border flows")
     st.write(
-        "Physical flows between Norway and its neighbouring areas, stored in "
-        "MongoDB after being fetched from the ENTSO-E Transparency Platform."
+        "Physical flows between Norway and its neighbouring areas, fetched from "
+        "the ENTSO-E Transparency Platform and stored in MongoDB."
     )
 
     try:
         borders = get_borders()
     except Exception as exc:  # Connection problems should be readable in the UI.
         st.error(
-            "Could not connect to MongoDB. Check the `mongo_db` secrets locally "
-            f"and in Streamlit Cloud. Details: {exc}"
+            "The flow archive is not reachable right now. This page reads a "
+            f"curated MongoDB collection; the connection failed. Details: {exc}"
         )
         st.stop()
 
     if not borders:
-        st.warning("The MongoDB collection is empty. Run the P2 notebook first.")
+        st.warning(
+            "The flow collection is empty. Run the CA2 notebook that loads "
+            "ENTSO-E flows into MongoDB."
+        )
         st.stop()
 
+    # Connection and year apply to both charts, so they sit above the two-column
+    # chart area rather than inside the pie column.
     left, right = st.columns(2)
-
     with left:
-        st.subheader("Yearly total")
         connection = st.radio(
             "Connection",
             options=borders,
             help="Neighbouring country connected to Norway.",
         )
 
-        try:
-            years = get_years(connection)
-        except Exception as exc:
-            st.error(f"Could not read the years for {connection}: {exc}")
-            st.stop()
+    try:
+        years = get_years(connection)
+    except Exception as exc:
+        st.error(f"Could not read the years for {connection}: {exc}")
+        st.stop()
 
-        if not years:
-            st.warning("No years available for this connection.")
-            st.stop()
+    if not years:
+        st.warning(f"No years available for {connection}.")
+        st.stop()
 
-        default_year = latest_complete_year(years)
+    default_year = latest_complete_year(years)
+    with right:
         year = st.selectbox(
             "Year",
             options=years,
             index=years.index(default_year),
+            help="The default is the latest complete year.",
         )
+
+    pie_column, line_column = st.columns([2, 3])
+    with pie_column:
+        st.subheader("Yearly total")
         render_pie(connection, year)
 
-    with right:
+    with line_column:
         st.subheader("Monthly profile")
         months = st.pills(
             "Months to include",
@@ -193,7 +208,7 @@ def main() -> None:
         )
         render_line_chart(connection, year, months)
 
-    render_source_expander(connection, len(years))
+    render_source_expander()
 
 
 if __name__ == "__main__":

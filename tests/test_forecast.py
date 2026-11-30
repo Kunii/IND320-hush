@@ -14,6 +14,19 @@ AS_OF = "2026-06-14"
 """A week-ending date well inside the history, so an `as_of` run can be compared."""
 
 
+@pytest.fixture
+def fast_fit(monkeypatch):
+    """One fitting pass instead of 500 for tests that assert control flow.
+
+    ``LAG_EPOCHS`` is 500 ordered River passes, so one 156-week fit costs about
+    0.15 s and a three-fold backtest fits 78 of them (~13 s). The tests using
+    this fixture never read a fitted value: they assert which weeks were
+    scored, which covariate row was passed, or how a table is assembled, so the
+    other 499 passes buy nothing. Numerical regressions keep the shipped fit.
+    """
+    monkeypatch.setattr(forecast, "LAG_EPOCHS", 1)
+
+
 # --- Series -----------------------------------------------------------------
 
 
@@ -243,7 +256,7 @@ def test_the_rates_source_contributes_its_variable():
 # --- One-step scoring --------------------------------------------------------
 
 
-def test_backtest_reports_a_window_of_errors():
+def test_backtest_reports_a_window_of_errors(fast_fit):
     metrics = forecast.backtest(
         model="lag", sources=("magasin",), exog=(), history_weeks=200, window_weeks=26
     )
@@ -252,7 +265,7 @@ def test_backtest_reports_a_window_of_errors():
     assert metrics["rmse_pct_points"] >= metrics["mae_pct_points"]
 
 
-def test_three_folds_score_exactly_seventy_eight_weeks():
+def test_three_folds_score_exactly_seventy_eight_weeks(fast_fit):
     for history in (156, 260):
         metrics = forecast.backtest(
             model="lag", sources=("magasin",), exog=(), history_weeks=history,
@@ -262,7 +275,7 @@ def test_three_folds_score_exactly_seventy_eight_weeks():
         assert metrics["scored_weeks"] == 78
 
 
-def test_each_origin_trains_on_exactly_the_requested_history(monkeypatch):
+def test_each_origin_trains_on_exactly_the_requested_history(monkeypatch, fast_fit):
     lengths: list[int] = []
     real = forecast._fit_lag
 
@@ -279,7 +292,7 @@ def test_each_origin_trains_on_exactly_the_requested_history(monkeypatch):
     assert set(lengths) == {156}, "every origin trains on the same 156 weeks"
 
 
-def test_the_lag_backtest_predicts_with_the_scored_weeks_covariate(monkeypatch):
+def test_the_lag_backtest_predicts_with_the_scored_weeks_covariate(monkeypatch, fast_fit):
     rows: list[tuple[pd.Timestamp, dict[str, float] | None]] = []
     real = forecast._feature_row
 
@@ -312,9 +325,9 @@ def test_the_snarimax_backtest_predicts_with_the_scored_weeks_covariate(monkeypa
     seen: list[list[dict[str, float]] | None] = []
     real = forecast._snarimax_forecast
 
-    def spy(series, horizon, order, exog=None, future_exog=None):
+    def spy(series, horizon, order, exog=None, future_exog=None, clamp=True):
         seen.append(None if future_exog is None else [dict(row) for row in future_exog])
-        return real(series, horizon, order, exog, future_exog=future_exog)
+        return real(series, horizon, order, exog, future_exog=future_exog, clamp=clamp)
 
     monkeypatch.setattr(forecast, "_snarimax_forecast", spy)
     series = forecast.load_filling("NO3")
@@ -334,14 +347,50 @@ def test_the_snarimax_backtest_predicts_with_the_scored_weeks_covariate(monkeypa
         )
 
 
+def test_a_missing_covariate_week_keeps_the_target_stream_contiguous(monkeypatch):
+    """A covariate gap must not hand SNARIMAX a multi-week change as ``y-1``.
+
+    ``_snarimax_forecast`` used to drop a week whose covariate row was
+    incomplete. SNARIMAX differences consecutive ``learn_one`` calls, so the next
+    value became a multi-week change labelled as a one-week one: on the committed
+    snapshot a four-week hole in the covariate turned a 2.97-point weekly change
+    into a 16.47-point "weekly" one and moved the 26-week path end by 14 points.
+    The target must stay contiguous; only the covariates may be dropped.
+    """
+    seen: list[tuple[float, dict[str, float] | None]] = []
+    real = forecast.time_series.SNARIMAX
+
+    class Recorder(real):  # type: ignore[misc, valid-type]
+        def learn_one(self, y, x=None):
+            seen.append((float(y), None if x is None else dict(x)))
+            return super().learn_one(y, x=x)
+
+    monkeypatch.setattr(forecast.time_series, "SNARIMAX", Recorder)
+
+    index = pd.date_range("2021-01-03", periods=80, freq="W-SUN")
+    values = 60 + 10 * np.sin(np.arange(80) * 2 * np.pi / 52)
+    series = pd.Series(values, index=index)
+    exog = pd.DataFrame({"temperature": np.linspace(-5.0, 15.0, 80)}, index=index)
+    exog.iloc[40:44] = np.nan
+
+    forecast._snarimax_forecast(
+        series, 3, forecast.DEFAULT_SETTINGS["snarimax_order"], exog
+    )
+
+    assert [value for value, _ in seen] == pytest.approx(list(values)), (
+        "every week must reach the differencer, in order"
+    )
+    assert [row for _, row in seen[40:44]] == [None] * 4, "no fabricated covariates"
+
+
 def test_a_deployed_forecast_holds_the_last_observed_covariate(monkeypatch):
     """Production has no future weather, so it holds the last observed row."""
     seen: list[object] = []
     real = forecast._snarimax_forecast
 
-    def spy(series, horizon, order, exog=None, future_exog=None):
+    def spy(series, horizon, order, exog=None, future_exog=None, **kwargs):
         seen.append(future_exog)
-        return real(series, horizon, order, exog, future_exog=future_exog)
+        return real(series, horizon, order, exog, future_exog=future_exog, **kwargs)
 
     monkeypatch.setattr(forecast, "_snarimax_forecast", spy)
     forecast.forecast_filling(
@@ -377,7 +426,7 @@ def test_multi_step_backtest_walks_fourteen_origins():
     assert origins[0] == series.index[-78]
 
 
-def test_multi_step_backtest_scales_with_the_horizon():
+def test_multi_step_backtest_scales_with_the_horizon(fast_fit):
     metrics = forecast.multi_step_backtest(
         "NO3", model="lag", history_weeks=156, horizon_weeks=8,
         window_weeks=40, step_weeks=8,
@@ -387,10 +436,204 @@ def test_multi_step_backtest_scales_with_the_horizon():
     assert metrics["scored_weeks"] == 5 * 8
 
 
+# --- Stability and clamping ---------------------------------------------------
+
+
+def test_the_default_lag_fit_is_stable():
+    """The fitted recursion has a fixed point; one pass of SGD did not (2.283)."""
+    series = forecast.load_filling("NO3")
+    window = series.iloc[-forecast.DEFAULT_HISTORY_WEEKS :]
+    lags = forecast.DEFAULT_SETTINGS["lags"]
+    exog = forecast._select_exog(
+        forecast._exogenous(("magasin",), window.index, area="NO3"), ("magasin",), ()
+    )
+    scaler, model = forecast._fit_lag(window, lags, exog)
+    stability = forecast._lag_stability(scaler, model, lags)
+
+    assert stability["ar_sum"] == pytest.approx(0.876, abs=5e-3), "was 2.283"
+    assert stability["spectral_radius"] == pytest.approx(0.9974, abs=5e-3), "was 1.0429"
+    # Marginally stable, not comfortably so: 7 of the 14 scoring windows sit above
+    # 1.0 (0.9751-1.0418), so the clamp and the divergence gate are what keep a
+    # path physical, not the fit's radius alone.
+    assert stability["spectral_radius"] < 1.0
+
+
+def test_the_default_lag_forecast_stays_physical():
+    """The regression: this path fell to -203.5 % of capacity, 16 weeks negative."""
+    result = forecast.forecast_filling(
+        "NO3", model="lag", history_weeks=156, horizon_months=6,
+        sources=("magasin",), exog=(), with_metrics=False,
+    )
+    assert result.mean.min() >= 0.0
+    assert result.mean.max() <= 100.0
+    assert result.meta["clamped_weeks"] == 0, "the converged fit needs no clamp here"
+
+    metrics = forecast.multi_step_backtest(
+        "NO3", model="lag", history_weeks=156, horizon_weeks=26
+    )
+    assert metrics["origin_count"] == 14
+    assert metrics["mae_pct_points"] < 100, "was 2644.99 with the one-pass fit"
+
+
+def test_a_diverged_lag_fit_is_refused_rather_than_clamped():
+    """NO2 / 1040 weeks / 52 lags reached -1.8e202; 26 weeks of 0 % would lie."""
+    with pytest.raises(forecast.UnstableForecastError) as caught:
+        forecast.forecast_filling(
+            "NO2", model="lag", history_weeks=1040, lags=tuple(range(1, 53)),
+            sources=("magasin",), exog=(), with_metrics=False,
+        )
+    message = str(caught.value)
+    assert "numerically unstable" in message.lower()
+    assert "NO2" in message
+    assert "history_weeks=1040" in message
+    assert isinstance(caught.value, ValueError), "callers catch ValueError"
+
+
+def test_the_divergence_gate_and_the_clamp_agree_on_the_cutoff():
+    context = {"area": "NO9", "model": "lag"}
+    for raw in (float("nan"), float("inf"), -1000.5, 1e12):
+        with pytest.raises(forecast.UnstableForecastError):
+            forecast._clamp_path([50.0, raw], context)
+
+    path = forecast._clamp_path([-3.0, 50.0, 102.0], context)
+    assert path.clamped_weeks == 2
+    np.testing.assert_allclose(path.values, [0.0, 50.0, 100.0])
+    assert path.raw_min_pct == pytest.approx(-3.0)
+    assert path.raw_max_pct == pytest.approx(102.0)
+
+
+def test_every_forecast_carries_the_clamp_it_applied():
+    for model in ("lag", "snarimax"):
+        result = forecast.forecast_filling(
+            "NO3", model=model, history_weeks=156, horizon_months=6,
+            sources=("magasin",), exog=(), with_metrics=False,
+        )
+        meta = result.meta
+        assert meta["clamped_weeks"] == 0
+        assert meta["raw_min_pct"] == pytest.approx(float(result.mean.min()))
+        assert meta["raw_max_pct"] == pytest.approx(float(result.mean.max()))
+        assert meta["raw_min_pct"] <= meta["raw_max_pct"]
+
+
+def test_the_lag_forecast_is_deterministic():
+    first = forecast.forecast_filling(
+        "NO3", model="lag", history_weeks=156, horizon_months=6,
+        sources=("magasin",), exog=(), with_metrics=False,
+    )
+    second = forecast.forecast_filling(
+        "NO3", model="lag", history_weeks=156, horizon_months=6,
+        sources=("magasin",), exog=(), with_metrics=False,
+    )
+    np.testing.assert_array_equal(first.mean, second.mean)
+    assert first.meta["raw_min_pct"] == second.meta["raw_min_pct"]
+
+
+def test_backtest_and_the_forecast_share_one_fit(monkeypatch, fast_fit):
+    """No hidden second model: neither caller overrides the fit."""
+    assert list(inspect.signature(forecast._fit_lag).parameters) == [
+        "series", "lags", "exog"
+    ], "the fit takes no per-caller settings"
+
+    calls: list[dict[str, object]] = []
+    real = forecast._fit_lag
+
+    def spy(series, lags, exog, **kwargs):
+        calls.append(dict(kwargs))
+        return real(series, lags, exog, **kwargs)
+
+    monkeypatch.setattr(forecast, "_fit_lag", spy)
+    metrics = forecast.backtest(
+        model="lag", sources=("magasin",), exog=(), history_weeks=156,
+        horizon_months=0.25, window_weeks=3,
+    )
+    forecast.forecast_filling(
+        "NO3", model="lag", history_weeks=156, horizon_months=1.0,
+        sources=("magasin",), exog=(), with_metrics=False,
+    )
+    assert metrics["scored_weeks"] == 3
+    assert len(calls) == 4, "three one-step origins plus the deployed fit"
+    assert all(option == {} for option in calls), calls
+
+
+def test_the_one_step_lag_score_uses_the_shipped_fit():
+    """It moved with the fit (9.8048 -> 1.555); that is the point, not a drift."""
+    metrics = forecast.backtest(
+        model="lag", sources=("magasin",), exog=(), history_weeks=156,
+        horizon_months=1.0, folds=3,
+    )
+    assert metrics["scored_weeks"] == 78
+    assert metrics["mae_pct_points"] == pytest.approx(1.555, abs=1e-3)
+
+
+def test_multi_step_backtest_as_of_stops_before_its_own_horizon(fast_fit):
+    metrics = forecast.multi_step_backtest(
+        "NO3", model="lag", history_weeks=156, horizon_weeks=26, as_of=AS_OF
+    )
+    origins = pd.DatetimeIndex(metrics["origins"])
+    truncated = forecast.load_filling("NO3").loc[: pd.Timestamp(AS_OF)]
+
+    assert metrics["origin_count"] == 14
+    assert origins[-1] == truncated.index[-26], "the scored block ends at as_of"
+    assert pd.Timestamp(AS_OF) - origins[-1] == pd.Timedelta(weeks=25)
+    assert metrics["min_as_of"] == metrics["origins"][0]
+    assert pd.Timestamp(metrics["min_as_of"]) == origins[0]
+    assert origins[0] < forecast.load_filling("NO3").index[-78], "shifts 25 weeks earlier"
+
+
+def test_a_short_training_window_is_refused_not_shortened():
+    """Every origin here would have to train on fewer than the named 1650 weeks."""
+    with pytest.raises(ValueError, match="less than 1650 weeks"):
+        forecast.multi_step_backtest(
+            "NO3", model="lag", history_weeks=1650, window_weeks=78,
+            horizon_weeks=26,
+        )
+
+
 # --- Sweep -------------------------------------------------------------------
 
 
-def test_sweep_is_sorted_and_labelled():
+def test_sweep_measures_the_snarimax_order_it_is_given(monkeypatch):
+    """`sweep` builds the table DEFAULT_SETTINGS comes from, so it must be able
+    to vary the order that defines the model, not only the window.
+
+    The order was hard-wired to the default: every `snarimax` row of the sweep
+    measured `DEFAULT_SETTINGS["snarimax_order"]` whatever the caller wanted, so
+    the sweep could not have found the order it ships.
+    """
+    seen: list[object] = []
+
+    def spy(**kwargs):
+        seen.append(kwargs.get("snarimax_order"))
+        return {
+            "mae_pct_points": 1.0,
+            "rmse_pct_points": 1.0,
+            "mae_relative_pct": 1.0,
+            "scored_weeks": 1,
+            "windows": 1,
+        }
+
+    monkeypatch.setattr(forecast, "backtest", spy)
+    forecast.sweep(
+        models=("snarimax",),
+        histories=(156,),
+        sources=(("magasin",),),
+        horizon_months=1.0,
+        snarimax_order=(0, 1, 0, 52, 1),
+    )
+
+    assert seen == [(0, 1, 0, 52, 1)]
+
+
+def test_sweep_is_sorted_and_labelled(monkeypatch):
+    """The table assembly is the unit here; the backtest is scored elsewhere."""
+    measured = {
+        "mae_pct_points": 1.5,
+        "rmse_pct_points": 2.0,
+        "mae_relative_pct": 3.0,
+        "scored_weeks": 78,
+        "windows": 3,
+    }
+    monkeypatch.setattr(forecast, "backtest", lambda **kwargs: dict(measured))
     frame = forecast.sweep(
         models=("lag",), histories=(156,), sources=(("magasin",),), horizon_months=1
     )

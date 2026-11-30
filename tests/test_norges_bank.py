@@ -333,3 +333,79 @@ def test_snapshot_path_is_gitignored_generated_data():
 
 def test_module_name_matches_the_dataflow():
     assert DATAFLOW == "EXR"
+
+
+# --- Currency selection ------------------------------------------------------
+
+
+def long_frame(currencies: tuple[str, ...], periods: int = 2) -> pd.DataFrame:
+    """A synthetic long frame with one row per code and business day."""
+    dates = pd.date_range("2026-01-05", periods=periods, freq="B")
+    return pd.DataFrame(
+        {
+            "date": list(dates) * len(currencies),
+            "currency": [code for code in currencies for _ in dates],
+            "nok_per_unit": [1.0] * (len(dates) * len(currencies)),
+            "unit_mult": [1] * (len(dates) * len(currencies)),
+        }
+    )
+
+
+def test_load_with_codes_reads_and_filters_the_snapshot(monkeypatch, tmp_path):
+    """A selection bypasses the two-currency slice and filters the snapshot."""
+    snapshot = tmp_path / "snapshot.parquet"
+    long_frame(("EUR", "USD", "JPY")).to_parquet(snapshot, index=False)
+    committed = tmp_path / "slice.parquet"
+    long_frame(("EUR",)).assign(nok_per_unit=999.0).to_parquet(committed, index=False)
+    monkeypatch.setattr(norges_bank, "CACHE_PATH", snapshot)
+    monkeypatch.setattr(norges_bank, "SLICE_PATH", committed)
+    monkeypatch.setattr(
+        norges_bank,
+        "fetch_rates",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("no network")),
+    )
+
+    load.clear()
+    try:
+        frame = load("JPY")
+    finally:
+        load.clear()
+
+    assert frame["currency"].unique().tolist() == ["JPY"]
+    assert len(frame) == 2
+    assert set(frame["nok_per_unit"]) == {1.0}, "the slice must not be the source"
+
+
+def test_load_with_codes_names_the_available_ones(monkeypatch, tmp_path):
+    """A code the snapshot does not hold is an error, not a short frame."""
+    snapshot = tmp_path / "snapshot.parquet"
+    long_frame(("EUR", "USD", "JPY")).to_parquet(snapshot, index=False)
+    monkeypatch.setattr(norges_bank, "CACHE_PATH", snapshot)
+
+    load.clear()
+    try:
+        with pytest.raises(KeyError, match="JPY"):
+            load(("XXX",))
+    finally:
+        load.clear()
+
+
+def test_load_with_codes_falls_back_to_the_service(monkeypatch, tmp_path):
+    """With no snapshot, a selection is fetched for exactly those codes."""
+    monkeypatch.setattr(norges_bank, "CACHE_PATH", tmp_path / "absent.parquet")
+    seen: list[object] = []
+
+    def fake_fetch(codes=None):
+        seen.append(codes)
+        return long_frame(("USD",))
+
+    monkeypatch.setattr(norges_bank, "fetch_rates", fake_fetch)
+
+    load.clear()
+    try:
+        frame = load(["usd"])
+    finally:
+        load.clear()
+
+    assert seen == [["USD"]]
+    assert frame["currency"].unique().tolist() == ["USD"]

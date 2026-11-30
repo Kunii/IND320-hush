@@ -1,15 +1,20 @@
-"""Reservoir table page for the IND320 P2 app."""
+"""Table tab for the reservoir overview page.
+
+The CA2 app shipped this as its own ``Reservoir table`` page. CA4 merges it with
+the chart; ``main()`` is kept so the module still runs alone.
+"""
 
 from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
 
+from src.streamlit.pages.diag import pretty_name
 from src.utils.magasin import (
     AREA_TYPES,
     MEASUREMENT_COLUMNS,
     area_numbers_for,
-    load_interval,
+    load_all,
 )
 
 TIDY_COLUMNS = [
@@ -43,7 +48,7 @@ def build_sparkline_table(df: pd.DataFrame) -> pd.DataFrame:
             rows.append(
                 {
                     "Area": f"Area {int(area_number)}",
-                    "Measurement": column,
+                    "Measurement": pretty_name(column),
                     "Min": float(series.min()),
                     "Max": float(series.max()),
                     "Series": series.tolist(),
@@ -56,14 +61,15 @@ def build_sparkline_table(df: pd.DataFrame) -> pd.DataFrame:
 def render_table(df: pd.DataFrame, area_type: str, months: int) -> None:
     """Render the sparkline table and the optional tidy-data expander."""
     area_numbers = area_numbers_for(df, area_type)
+    period = "1 month" if months == 1 else f"{months} months"
 
     st.caption(
-        f"Showing the first **{months}** month(s) of the data "
-        f"({df['date'].min().date()} to {df['date'].max().date()}). "
-        "Change the interval on the **Reservoir plot** page."
+        f"Showing the last {period} of the data "
+        f"({df['date'].min():%Y-%m-%d} to {df['date'].max():%Y-%m-%d}). "
+        "Change the interval above."
     )
 
-    st.subheader(f"{area_type} area numbers: {', '.join(map(str, area_numbers))}")
+    st.subheader(f"{area_type} areas: {', '.join(map(str, area_numbers))}")
     st.dataframe(
         build_sparkline_table(df),
         hide_index=True,
@@ -85,25 +91,27 @@ def render_table(df: pd.DataFrame, area_type: str, months: int) -> None:
     )
 
     with st.expander("Show the tidy data table"):
+        tidy = df[TIDY_COLUMNS].rename(columns={"date": "Date"} | {
+            column: pretty_name(column) for column in TIDY_COLUMNS if column != "date"
+        })
         st.dataframe(
-            df[TIDY_COLUMNS].tail(500),
+            tidy.tail(500),
             hide_index=True,
             width="stretch",
         )
 
 
 def main() -> None:
-    """Load the selected interval and render the table page."""
-    st.title("Reservoir table")
+    """Load the selected interval and render the table tab alone."""
+    st.title("Reservoir overview — table")
     st.write(
-        "The table below is built from the NVE Magasinstatistikk API. Each row "
-        "is one measurement for one area number, and the last column contains "
-        "the time series for the selected download interval."
+        "Each row is one measurement for one area, with the selected interval "
+        "as a sparkline."
     )
 
-    # The slider lives on the Reservoir plot page. `download_months` is a plain
+    # The slider lives on the overview page. `download_months` is a plain
     # session-state value (not a widget key), so it survives page navigation.
-    months = int(st.session_state.get("download_months", 1))
+    months = int(st.session_state.get("download_months", 24))
 
     area_type = st.radio(
         "Area type",
@@ -113,10 +121,13 @@ def main() -> None:
     )
 
     try:
-        df = load_interval(months)
+        all_data = load_all()
     except Exception as exc:  # Network/API errors should be shown, not traced.
         st.error(f"Could not load the NVE data: {exc}")
         st.stop()
+
+    cutoff = all_data["date"].max() - pd.DateOffset(months=months)
+    df = all_data.loc[all_data["date"] > cutoff].copy()
 
     df = df[df["area_type"] == area_type].copy()
     if df.empty:

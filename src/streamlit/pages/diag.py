@@ -1,4 +1,9 @@
-"""Reservoir plot page for the IND320 P2 app."""
+"""Chart tab for the reservoir overview page.
+
+The CA2 app shipped this as its own ``Reservoir plot`` page. CA4 merges it with
+the table: one set of controls, one shared interval, and both views on
+``reservoir_overview.py``. ``main()`` is kept so the module still runs alone.
+"""
 
 from __future__ import annotations
 
@@ -13,11 +18,9 @@ from src.utils.magasin import (
     MEASUREMENT_COLUMNS,
     area_numbers_for,
     load_all,
-    load_interval,
 )
 
 ALL_OPTION = "all"
-AREA_PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd"]
 MEASUREMENT_DASHES = {
     "water_level": "solid",
     "twh_cap": "dash",
@@ -25,11 +28,21 @@ MEASUREMENT_DASHES = {
     "water_level_prev_week": "dashdot",
     "water_level_change": "longdash",
 }
+# One label per measurement, with the unit the series actually carries. The raw
+# column names are what the table used to show; a reviewer should never have to
+# read ``water_level_prev_week``.
+MEASUREMENT_LABELS = {
+    "water_level": "Filling (fraction)",
+    "twh_cap": "Capacity (TWh)",
+    "twh_fill": "Filled volume (TWh)",
+    "water_level_prev_week": "Filling, previous week (fraction)",
+    "water_level_change": "Weekly change (fraction)",
+}
 
 
 def pretty_name(column: str) -> str:
-    """Return a human-readable label for a data column."""
-    return column.replace("_", " ").title()
+    """Return the sentence-case label and unit for a data column."""
+    return MEASUREMENT_LABELS.get(column, column.replace("_", " ").title())
 
 
 def render_single_chart(df: pd.DataFrame, column: str) -> None:
@@ -37,14 +50,27 @@ def render_single_chart(df: pd.DataFrame, column: str) -> None:
     chart_df = (
         df.pivot(index="date", columns="area_number", values=column).sort_index()
     )
-    chart_df.columns = [f"Area {int(area)}" for area in chart_df.columns]
-
-    st.line_chart(
-        chart_df,
-        x_label="Date",
-        y_label=pretty_name(column),
-        height=360,
+    figure = go.Figure()
+    for area_number in chart_df.columns:
+        figure.add_trace(
+            go.Scatter(
+                x=chart_df.index,
+                y=chart_df[area_number],
+                mode="lines",
+                name=f"Area {int(area_number)}",
+                hovertemplate=(
+                    f"<b>Area {int(area_number)}</b><br>%{{x|%Y-%m-%d}}<br>"
+                    "%{y:.3f}<extra></extra>"
+                ),
+            )
+        )
+    figure.update_layout(
+        height=440,
+        xaxis_title="Date",
+        yaxis_title=pretty_name(column),
+        hovermode="x unified",
     )
+    st.plotly_chart(figure, width="stretch")
 
 
 def build_normalized_data(df: pd.DataFrame) -> pd.DataFrame:
@@ -99,8 +125,9 @@ def render_all_chart(df: pd.DataFrame, area_numbers: list[int]) -> None:
     """
     normalized = build_normalized_data(df)
 
+    palette = plot_theme.area_palette()
     area_colors = {
-        area: AREA_PALETTE[index % len(AREA_PALETTE)]
+        area: palette[index % len(palette)]
         for index, area in enumerate(sorted(area_numbers))
     }
     fig = go.Figure()
@@ -152,7 +179,7 @@ def render_all_chart(df: pd.DataFrame, area_numbers: list[int]) -> None:
                 mode="lines",
                 name=pretty_name(column),
                 line={
-                    "color": "#666666",
+                    "color": plot_theme.MUTED,
                     "dash": MEASUREMENT_DASHES.get(column, "solid"),
                     "width": 2.5,
                 },
@@ -166,7 +193,7 @@ def render_all_chart(df: pd.DataFrame, area_numbers: list[int]) -> None:
         yaxis_title="Normalized value (0-1)",
         yaxis={"range": [-0.02, 1.02]},
         legend={
-            "title": {"text": "Colour = area<br>Style = measurement"},
+            "title": {"text": "Colour = area · style = measurement"},
             "orientation": "v",
             "x": 1.02,
             "xanchor": "left",
@@ -181,10 +208,10 @@ def render_all_chart(df: pd.DataFrame, area_numbers: list[int]) -> None:
 
 def main() -> None:
     """Render controls and the selected reservoir chart."""
-    st.title("Reservoir plot")
+    st.title("Reservoir overview — chart")
     st.write(
-        "Select an area type and a measurement. Every area number belonging to "
-        "that type is drawn as a separate line."
+        "Select an area type and a measurement. Every area in that type is drawn "
+        "as a separate line."
     )
 
     area_type = st.radio(
@@ -202,32 +229,32 @@ def main() -> None:
 
     total_months = int(all_data["date"].dt.to_period("M").nunique())
     months = st.slider(
-        "Download interval (months from the start of the data series)",
+        "History shown (last N months)",
         min_value=1,
         max_value=total_months,
-        value=int(st.session_state.get("download_months", 1)),
+        value=int(st.session_state.get("download_months", 24)),
         step=1,
         key="plot_months",
     )
 
-    # Widget keys can be cleaned up when navigating between pages, so mirror
-    # the value in an ordinary session-state entry read by the table page.
+    # Widget keys can be cleaned up when navigating between pages, so mirror the
+    # value in an ordinary session-state entry read by the table tab.
     st.session_state["download_months"] = months
 
     measurement = st.selectbox(
         "Measurement",
         options=[ALL_OPTION, *MEASUREMENT_COLUMNS],
+        format_func=lambda value: (
+            "All measurements" if value == ALL_OPTION else pretty_name(value)
+        ),
         help=(
-            "Choose one measurement, or plot all measurements on one chart. "
-            "The 'all' view normalizes each measurement to 0-1."
+            "Choose one measurement, or show all of them on one chart. "
+            "The all view scales each measurement to 0-1."
         ),
     )
 
-    try:
-        df = load_interval(months)
-    except Exception as exc:
-        st.error(f"Could not load the selected interval: {exc}")
-        st.stop()
+    cutoff = all_data["date"].max() - pd.DateOffset(months=months)
+    df = all_data.loc[all_data["date"] > cutoff].copy()
 
     df = df[df["area_type"] == area_type].copy()
     if df.empty:
@@ -242,33 +269,32 @@ def render_selection(
 ) -> None:
     """Draw one measurement for the given area type and interval."""
     area_numbers = area_numbers_for(df, area_type)
+    period = "1 month" if months == 1 else f"{months} months"
     st.caption(
-        f"{area_type}: area numbers {', '.join(map(str, area_numbers))}. "
-        f"Interval: {df['date'].min().date()} to {df['date'].max().date()} "
-        f"({months} month(s))."
+        f"{area_type} areas {', '.join(map(str, area_numbers))} · "
+        f"{df['date'].min():%Y-%m-%d} to {df['date'].max():%Y-%m-%d} · {period}"
     )
 
     if measurement == ALL_OPTION:
         st.caption(
-            "All measurements, normalized to 0-1 per measurement. "
-            "Colour shows the area number and line style shows the measurement."
+            "All measurements, each scaled to 0-1 over this interval. "
+            "Colour marks the area, line style marks the measurement."
         )
         render_all_chart(df, area_numbers)
     else:
         render_single_chart(df, measurement)
 
-    with st.expander("How the interval and normalization are handled"):
+    with st.expander("How the interval and scaling work"):
         st.write(
             "The NVE endpoint returns the full history in one response. The app "
-            "downloads it once, caches the result, and then materialises only "
-            "the first N months selected above. The table page reads the same "
-            "session-state value, so both pages always show the same interval."
+            "reads a committed snapshot, so moving the slider downloads nothing; "
+            "it only trims the rows handed to the chart and the table."
         )
         st.write(
-            "When **all** is selected, every measurement is min-max scaled to "
-            "0-1 across the chosen area type and interval. This makes the very "
-            "different units (TWh and water level) fit on one chart without "
-            "changing the shape of each series."
+            "When **All measurements** is selected, each measurement is min-max "
+            "scaled to 0-1 across this area type and interval. That puts TWh and "
+            "water-level fractions on one axis without changing the shape of "
+            "either series. The Table tab shows the same rows."
         )
 
 

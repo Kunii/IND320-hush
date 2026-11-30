@@ -1,20 +1,24 @@
 """Map page: Magasinstatistikk areas as GeoJSON, coloured by value.
 
 Two geometry families are shipped as GeoJSON in EPSG:4326, converted once from
-the NVE shapefiles:
+the NVE shapefiles; the whole country is dissolved from the price polygons at
+runtime, so all three Magasinstatistikk families are selectable:
 
 * **Price areas** — ``data/precomputed/geojson/electricity_areas.geojson`` (the
   Budområder layer, ``NO 1``–``NO 5``).
+* **Country (NO)** — those five polygons dissolved into the single ``NO 0``
+  region Magasinstatistikk reports.
 * **Water areas** — the five NVE regions dissolved into the three
   Magasinstatistikk VASS groups the app already uses (East = RS + RØ, West = RV,
   North = RM + RN).
 
-The third colour mode is a weather property on the price polygons. Color comes
+The fourth colour mode is a weather property on the price polygons. Color comes
 from a value the page computes for the chosen time: filling in percent at the
-selected week-ending date (price/water areas) or an aggregated weather property
-(mean temperature or total precipitation over the chosen month). Clicking an
-area's marker selects it: the outline thickens, and the same ``selected_area``
-session-state entry is read by the reservoir and forecast pages.
+selected week-ending date (price/country/water areas) or an aggregated weather
+property (mean temperature or total precipitation over the chosen month).
+Clicking an area's marker selects it: the outline thickens, and the same
+``selected_area`` session-state entry is read by the reservoir and forecast
+pages.
 
 Streamlit surfaces *point* selections from a Plotly chart, not polygon clicks, so
 each polygon carries one invisible marker at its representative point and that is
@@ -52,6 +56,7 @@ PRECIPITATION_GROUPS = {
 VASS_NUMBERS = {"East": 1, "West": 2, "North": 3}
 
 MODE_PRICE = "Price area"
+MODE_COUNTRY = "Country (NO)"
 MODE_WATER = "Water area"
 MODE_WEATHER = "Weather property"
 
@@ -83,8 +88,27 @@ def water_areas_geojson() -> dict:
 
 
 @st.cache_data(show_spinner=False)
+def country_geojson() -> dict:
+    """Dissolve the five price areas into the single ``NO 0`` feature."""
+    areas = gpd.read_file(GEOJSON_DIR / "electricity_areas.geojson")
+    geometry = areas.geometry.union_all()
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                # ``_key`` and ``_normalise`` already map "NO 0" to "NO0", so
+                # the existing click/selection path works unchanged.
+                "properties": {"budomr": "NO 0"},
+                "geometry": geometry.__geo_interface__,
+            }
+        ],
+    }
+
+
+@st.cache_data(show_spinner=False)
 def filling_values(week: str | None = None) -> pd.DataFrame:
-    """Weekly filling in percent for every EL and VASS area at ``week``.
+    """Weekly filling in percent for every EL, NO and VASS area at ``week``.
 
     ``week`` is an ISO date string; rows after it are dropped before the last
     observation per area is taken, so a past week shows that week's filling
@@ -111,9 +135,11 @@ def weather_month(label: str, month: str, source: str) -> dict[str, float]:
     """Mean temperature and total precipitation for one month, per area."""
     frame = weather.weather_frame(label, source=source)
     # The caches are tz-aware UTC; month labels are calendar months, so the zone
-    # is dropped before grouping (see the timezone section of Proj-P4).
+    # is converted to UTC and then dropped before grouping (see the timezone
+    # section of Proj-P4). Dropping the zone without converting would keep the
+    # local wall-clock time and shift observations into the wrong month.
     if frame.index.tz is not None:
-        frame.index = frame.index.tz_localize(None)
+        frame.index = frame.index.tz_convert("UTC").tz_localize(None)
     month_frame = frame.loc[frame.index.to_period("M").astype(str) == month]
     if month_frame.empty:
         return {}
@@ -169,6 +195,12 @@ def _values_for(
         }
         return values, "fill_pct", "Filling (% of capacity)"
 
+    if mode == MODE_COUNTRY:
+        latest = filling_values(week)
+        no = latest.loc[latest["area_type"] == "NO"].set_index("area_number")
+        values = {"NO 0": float(no.loc[0, "fill_pct"])} if 0 in no.index else {}
+        return values, "fill_pct", "Filling (% of capacity)"
+
     collection = _geojson("electricity_areas.geojson")
     values = {}
     for feature in collection["features"]:
@@ -210,13 +242,15 @@ def main() -> None:
     """Render the map with its selectors and the click-to-select behaviour."""
     st.title("Map")
     st.write(
-        "The three Magasinstatistikk area families as GeoJSON, coloured by a "
-        "value you choose. Click an area marker to select it; the selection is "
-        "kept in session state and reused by the reservoir and forecast pages."
+        "The three Magasinstatistikk area families as GeoJSON. Colour the areas "
+        "by filling or by a weather property, then click a dot to select an "
+        "area for the other pages."
     )
 
     mode = st.radio(
-        "Colour by", options=[MODE_PRICE, MODE_WATER, MODE_WEATHER], horizontal=True
+        "Colour by",
+        options=[MODE_PRICE, MODE_COUNTRY, MODE_WATER, MODE_WEATHER],
+        horizontal=True,
     )
 
     month = ""
@@ -224,19 +258,32 @@ def main() -> None:
     source = "open-meteo"
     week: str | None = None
     if mode == MODE_WEATHER:
-        prop = st.selectbox("Property", options=["temperature", "precipitation"])
+        prop = st.selectbox(
+            "Property",
+            options=["temperature", "precipitation"],
+            format_func=lambda value: value.title(),
+        )
         sources = weather.available_weather_sources("NO3 (EL 3)")
         if not sources:
             st.warning("No precomputed weather caches are available.")
             st.stop()
-        source = st.selectbox("Source", options=list(sources))
+        source = st.selectbox(
+            "Source",
+            options=list(sources),
+            format_func=lambda value: weather.SOURCE_LABELS.get(value, value),
+        )
         frame = weather.weather_frame("NO3 (EL 3)", source=source)
         if frame.index.tz is not None:
             frame.index = frame.index.tz_localize(None)
         months = sorted(frame.index.to_period("M").astype(str).unique())
         if month not in months:
             month = months[-1]
-        month = st.select_slider("Month", options=months, value=month)
+        month = st.select_slider(
+            "Month",
+            options=months,
+            value=month,
+            format_func=lambda value: pd.Period(value).strftime("%B %Y"),
+        )
     else:
         # Price and water filling are weekly, so the colouring is pinned to one
         # week-ending date. The same ISO string is what the forecast page passes
@@ -252,17 +299,24 @@ def main() -> None:
             value=default,
             format_func=lambda value: pd.Timestamp(value).strftime("%Y-%m-%d"),
             key="map_week_slider",
+            help="Colour every area by its filling in this week.",
         )
         week = chosen.strftime("%Y-%m-%d")
         st.session_state["selected_week"] = week
 
-    values, _, colour_title = _values_for(mode, month, source, prop, week)
-    if mode == MODE_WEATHER:
-        collection = _geojson("electricity_areas.geojson")
-    elif mode == MODE_WATER:
-        collection = water_areas_geojson()
-    else:
-        collection = _geojson("electricity_areas.geojson")
+    try:
+        values, _, colour_title = _values_for(mode, month, source, prop, week)
+        if mode == MODE_WEATHER:
+            collection = _geojson("electricity_areas.geojson")
+        elif mode == MODE_COUNTRY:
+            collection = country_geojson()
+        elif mode == MODE_WATER:
+            collection = water_areas_geojson()
+        else:
+            collection = _geojson("electricity_areas.geojson")
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        st.error(f"The map could not be drawn: {error}")
+        st.stop()
 
     selected = st.session_state.get("selected_area")
     z_values = [values.get(_key(feature, mode)) for feature in collection["features"]]
@@ -273,29 +327,38 @@ def main() -> None:
             locations=[_key(feature, mode) for feature in collection["features"]],
             featureidkey="properties.budomr" if mode != MODE_WATER else "properties.group",
             z=z_values,
-            colorscale="Teal",
-            marker_opacity=0.55,
+            colorscale=list(plot_theme.fill_scale()),
+            marker_opacity=0.72,
             marker_line_width=[
-                3.0 if _is_selected(feature, mode, selected) else 1.0
+                3.5 if _is_selected(feature, mode, selected) else 1.2
                 for feature in collection["features"]
             ],
             marker_line_color=[
-                "#d62728" if _is_selected(feature, mode, selected) else "#ffffff"
+                plot_theme.SELECTED
+                if _is_selected(feature, mode, selected)
+                else "#ffffff"
                 for feature in collection["features"]
             ],
-            colorbar={"title": colour_title},
+            colorbar={"title": colour_title, "thickness": 14},
             hovertemplate="%{location}<br>%{z:.1f}<extra></extra>",
         )
     )
 
     # One marker per area: Streamlit reports point selections, not polygon clicks.
     for x, y, label in _centroids(collection):
+        is_selected = selected is not None and _normalise(label, mode) == _normalise(
+            selected, mode
+        )
         figure.add_trace(
             go.Scattermap(
                 lon=[x],
                 lat=[y],
                 mode="markers",
-                marker={"size": 11, "color": "#1f77b4", "opacity": 0.9},
+                marker={
+                    "size": 16 if is_selected else 12,
+                    "color": plot_theme.SELECTED if is_selected else plot_theme.ACCENT,
+                    "opacity": 0.95,
+                },
                 text=[label],
                 hovertemplate="%{text}<extra></extra>",
                 showlegend=False,
@@ -303,7 +366,7 @@ def main() -> None:
         )
 
     figure.update_layout(
-        map_style="open-street-map",
+        map_style="carto-darkmatter" if plot_theme.is_dark() else "carto-positron",
         map_zoom=3.2,
         map_center={"lat": 64.5, "lon": 12.0},
         margin={"l": 0, "r": 0, "t": 0, "b": 0},
@@ -316,6 +379,7 @@ def main() -> None:
         key="area_map",
         on_select="rerun",
         selection_mode="points",
+        config={"displayModeBar": False},
     )
 
     points = getattr(getattr(event, "selection", None), "points", None)
@@ -335,14 +399,11 @@ def main() -> None:
     if selected:
         st.caption(f"Selected: **{selected}**. Other pages read this selection.")
     else:
-        st.caption("No area selected yet — click a marker on the map.")
-
-
-def _normalise(label: str, mode: str) -> str:
-    """Map a marker label back to the key other pages use (``NO4``, ``East``)."""
-    if mode == MODE_WATER:
-        return str(label)
-    return str(label).replace(" ", "").upper()
+        st.caption("No area selected yet — click a dot on the map.")
+    st.caption(
+        "Each dot is a click target at the area's representative point; "
+        "selecting one thickens its outline."
+    )
 
 
 if __name__ == "__main__":

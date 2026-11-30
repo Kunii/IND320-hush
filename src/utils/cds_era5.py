@@ -7,9 +7,9 @@ relocation and no elevation correction — what is in the file is what you get.
 ``src/utils/era5_openmeteo.py`` is the layer that turns these values into the
 numbers open-meteo's archive API returns.
 
-Requests are submitted one at a time and never retried more than a few times:
-the CDS asks users to stay sequential, and a request with broken syntax retried
-500 times (the ``cdsapi`` default) is how accounts get disabled.
+Requests are submitted one at a time: the CDS asks users to stay sequential, and
+a broken request retried 500 times (the ``cdsapi`` default) is how accounts get
+disabled.
 
 Typical use::
 
@@ -37,8 +37,8 @@ DATASET = "reanalysis-era5-single-levels"
 """ERA5 hourly data on single levels, 1940 to present, 0.25° grid."""
 
 DEFAULT_AREA = (72.5, 4.0, 56.0, 40.0)
-"""North, west, south, east — the box that covers NO1–NO5 and all three
-precipitation groups (copied from the CDS download page for this project)."""
+"""North, west, south, east — a box covering NO1–NO5 and all three
+precipitation groups."""
 
 MAX_FIELDS_PER_REQUEST = 120_000
 """CDS selection limit for ERA5 hourly single levels. One field is one variable
@@ -72,6 +72,7 @@ class GribData:
     units: dict[str, str] = field(default_factory=dict)
 
     def shape(self, name: str) -> tuple[int, int, int]:
+        """Return the ``(time, lat, lon)`` shape of one variable."""
         return self.variables[name].shape
 
     def points(self, latitude: Iterable[float], longitude: Iterable[float]) -> pd.DataFrame:

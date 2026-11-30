@@ -24,13 +24,11 @@ mirrors ``Dem90.read`` exactly, including the integer-metre storage.
 Everything here needs the raw fields from :mod:`src.utils.cds_era5`: ``2t``,
 ``tp`` plus the static ``z`` and ``lsm``.
 
-**How close does it get?** Verified on 2026-01-01, five NO3 points, 120 hours:
-cell choice 5/5, elevation 5/5 exact, precipitation exact to float32 epsilon,
-temperature 87.5 % identical at one decimal and never more than one 0.1 step
-off. The residual is open-meteo's own storage: its temperature arrays are
-quantised at about 0.05 K (measured spread ±0.05 K, sd 0.03), so no reader of
-the public GRIB can reproduce it bit-for-bit. Values before rounding differ by
-0.02 K typically and 0.075 K at worst.
+**How close does it get?** Measured on 2026-01-01 (five NO3 points, 120 hours):
+cell choice and elevation exact 5/5, precipitation exact, temperature 87.5 %
+identical at one decimal and never more than one 0.1 step off. open-meteo
+quantises its temperature arrays at about 0.05 K, so bit-exact is unreachable
+from the public GRIB.
 """
 
 from __future__ import annotations

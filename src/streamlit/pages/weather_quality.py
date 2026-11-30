@@ -10,6 +10,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.utils import plot_theme  # noqa: F401  (sets the Plotly default template)
+
 from src.utils.analysis import lof_series, spc_series
 from src.utils.era5_cache import build_range_frame
 from src.utils.weather import (
@@ -21,46 +23,59 @@ from src.utils.weather import (
     weather_frame,
 )
 
+# What each source is, shown under the selector.
 SOURCE_DETAIL = {
-    "open-meteo": "open-meteo archive API (models=era5, elevation-corrected)",
+    "open-meteo": "Open-Meteo archive API (models=era5, elevation-corrected)",
     "cds": "Copernicus CDS ERA5 GRIB (parity mode, 1 dp per point)",
 }
-"""What each source is, shown under the selector."""
 
+# Where the personal-key requirement comes from.
 CDS_TERMS_URL = "https://cds.climate.copernicus.eu/licences/terms-of-use-cds"
 ECMWF_NOTICE_URL = (
     "https://forum.ecmwf.int/t/data-stores-service-protection-measures-"
     "affecting-data-downloads-and-account-access-cds-ads-ewds-ecds/15481"
 )
-"""Where the personal-key requirement comes from."""
 
 
-def _top_outliers(table: pd.DataFrame, column: str, limit: int = 10) -> pd.DataFrame:
-    """Return the most extreme rows of an outlier table for display."""
+def _top_outliers(
+    table: pd.DataFrame, column: str, label: str, unit: str, limit: int = 10
+) -> pd.DataFrame:
+    """Return the most extreme rows of an outlier table, labelled for display."""
     display = table.assign(_abs=table[column].abs())
     display = display.sort_values("_abs", ascending=False).drop(columns="_abs")
     display = display.head(limit).reset_index()
-    numeric = [column for column in display.columns if column != "timestamp"]
-    display[numeric] = display[numeric].round(2)
-    return display
+    display["timestamp"] = pd.to_datetime(display["timestamp"]).dt.strftime(
+        "%Y-%m-%d %H:%M"
+    )
+    for numeric in ("value", "satv", "lower", "upper"):
+        display[numeric] = display[numeric].round(2)
+    return display.rename(
+        columns={
+            "timestamp": "Time (UTC)",
+            "value": f"{label} [{unit}]",
+            "satv": f"SATV [{unit}]",
+            "lower": f"Lower limit [{unit}]",
+            "upper": f"Upper limit [{unit}]",
+        }
+    )
 
 
 def render_spc(weather: pd.DataFrame) -> None:
     """Render the SPC tab: series choice, DCT parameters, plot and stats."""
     st.write(
-        "Statistical Process Control flags hours that depart from the slow "
-        "seasonal baseline. The baseline comes from a DCT low-pass; the limits "
-        "use the robust spread (MAD) of the remaining high-pass signal (SATV)."
+        "Control charts flag hours that depart from the slow seasonal baseline. "
+        "The baseline is a DCT low-pass; the limits use the robust spread (MAD) "
+        "of the remaining high-pass signal, the SATV."
     )
 
-    series_label = st.radio(
-        "Series",
+    property_label = st.radio(
+        "Property",
         options=("Temperature", "Precipitation"),
         horizontal=True,
         key="ca3_spc_series",
         help="The teacher clarified that the SPC analysis should use temperature.",
     )
-    if series_label == "Temperature":
+    if property_label == "Temperature":
         column, unit, label = "temperature_2m", "°C", "Temperature"
     else:
         column, unit, label = "precipitation", "mm/h", "Precipitation"
@@ -105,17 +120,17 @@ def render_spc(weather: pd.DataFrame) -> None:
     fig.add_trace(go.Scatter(x=frame.index, y=frame["value"], mode="lines", name="Observed"))
     fig.add_trace(
         go.Scatter(x=frame.index, y=frame["baseline"], mode="lines", name="Baseline",
-                   line={"dash": "dot", "color": "#6b7280"})
+                   line={"dash": "dot", "color": plot_theme.NEUTRAL})
     )
     for name, column_name in (("SPC upper", "upper"), ("SPC lower", "lower")):
         fig.add_trace(
             go.Scatter(x=frame.index, y=frame[column_name], mode="lines", name=name,
-                       line={"dash": "dash", "color": "#dc2626"})
+                       line={"dash": "dash", "color": plot_theme.BAD})
         )
     if not table.empty:
         fig.add_trace(
             go.Scatter(x=table.index, y=table["value"], mode="markers",
-                       name=f"Outliers ({len(table)})", marker={"color": "#dc2626", "size": 6})
+                       name=f"Outliers ({len(table)})", marker={"color": plot_theme.BAD, "size": 6})
         )
     fig.update_layout(height=520, yaxis_title=f"{label} [{unit}]", xaxis_title="Date")
     st.plotly_chart(fig, width="stretch")
@@ -126,11 +141,14 @@ def render_spc(weather: pd.DataFrame) -> None:
     right.metric("Robust σ", f"{summary['robust_sigma']:.3f} {unit}")
 
     if table.empty:
-        st.info("No outliers at these settings. Widen the limits or lower the cut-off.")
+        st.info(
+            "No outliers at these settings. Lower the control limits (a smaller "
+            "multiple of σ) to flag more hours."
+        )
     else:
         st.caption("Ten most extreme outliers by absolute SATV (SATV itself is not plotted).")
         st.dataframe(
-            _top_outliers(table, "satv"),
+            _top_outliers(table, "satv", label, unit),
             hide_index=True,
             width="stretch",
         )
@@ -146,22 +164,16 @@ def render_spc(weather: pd.DataFrame) -> None:
             "limit is floored at 0, so only the upper limit can be crossed."
         )
         st.write(
-            "**Why these defaults.** The cut-off is set in cycles per year, not "
-            "as a fraction of coefficients, because a fraction means a different "
-            "smoothing at every sampling rate: 2 % of 366 daily values is about "
-            "3.5 cycles/year, 2 % of these 8 784 hourly values is about 88. "
-            "**12 cycles/year is one cycle per month** — slower variation is the "
-            "seasonal baseline, faster is weather. The default sits in a flat "
-            "region: on this series (NO3, hourly, 2024) cut-offs of 6, 12 and 24 "
-            "flag 6, 14 and 19 hours at 3σ, so the flags are not an artefact of "
-            "the cut-off. **3σ is the conventional control limit** (a Shewhart "
-            "chart's ±3σ band; the width here is robust, so the convention is "
-            "about the width, not a normality assumption). Its sensitivity is "
-            "steep and worth seeing: at 2σ this series has 469 flagged hours "
-            "(5.34 %), at 2.5σ 130 (1.48 %), at 3σ 14 (0.16 %). Two sigma labels "
-            "one hour in twenty; three sigma surfaces the exceptional ones. "
-            "Precipitation is heavy-tailed by nature: at the same 3σ it flags "
-            "602 hours (6.9 %), which is rain being rain, not a defect."
+            "**Why these defaults.** The cut-off is in cycles per year, not a "
+            "fraction of coefficients: a fraction means different smoothing at "
+            "every sampling rate. **12 cycles/year is one cycle per month** — "
+            "slower variation is the seasonal baseline, faster is weather. "
+            "**3σ is the conventional Shewhart limit**, and the width is robust, "
+            "so the convention is about the width, not a normality assumption. "
+            "The limit is steep: on the default NO3 year, 2σ labels about one "
+            "hour in twenty and 3σ only the exceptional ones. Precipitation is "
+            "heavy-tailed by nature, so the same limit flags several per cent "
+            "of hours — rain being rain, not a defect."
         )
 
 
@@ -231,7 +243,7 @@ def render_lof(weather: pd.DataFrame) -> None:
         fig.add_trace(
             go.Scatter(x=table.index, y=table["value"], mode="markers",
                        name=f"Anomalies ({len(table)})",
-                       marker={"color": "#ea580c", "size": 7})
+                       marker={"color": plot_theme.ACCENT, "size": 7})
         )
     fig.update_layout(height=520, yaxis_title=f"{label} [{unit}]", xaxis_title="Date")
     st.plotly_chart(fig, width="stretch")
@@ -244,32 +256,41 @@ def render_lof(weather: pd.DataFrame) -> None:
     if table.empty:
         st.info("No anomalies at these settings.")
     else:
-        display = table.head(10).reset_index().round({"value": 2, "lof_score": 2})
+        display = table.head(10).reset_index()
+        display["timestamp"] = pd.to_datetime(display["timestamp"]).dt.strftime(
+            "%Y-%m-%d %H:%M"
+        )
+        display["value"] = display["value"].round(2)
+        display["lof_score"] = display["lof_score"].round(2)
+        display = display.rename(
+            columns={
+                "timestamp": "Time (UTC)",
+                "value": f"{label} [{unit}]",
+                "lof_score": "LOF score",
+            }
+        )
         st.caption("Ten highest LOF scores (higher means more unusual).")
         st.dataframe(display, hide_index=True, width="stretch")
 
     with st.expander("How the LOF is applied"):
         st.write(
             "Each hour is a point `(standardised time, standardised "
-            "temperature)`. LOF compares the local density around that point "
-            "with the density around its neighbours; the contamination "
+            f"{label.lower()})`. LOF compares the local density around that "
+            "point with the density around its neighbours; the contamination "
             "parameter sets how many hours are labelled anomalous. Consecutive "
             "flagged hours usually belong to the same weather event, and an "
             "anomaly is not automatically a data error."
         )
         st.write(
             "**Why these defaults.** **Contamination 1 %** is the task's "
-            "default and it fixes the count: 1 % of 8 784 hours is 88 labels, "
-            "so the number of anomalies is a choice, not a finding. **20 "
-            "neighbours** is the conventional LOF setting (scikit-learn's "
-            "default): small enough that the density describes a local regime, "
-            "large enough that a single point cannot define its own "
-            "neighbourhood. Measured on this series, 10, 20 and 50 neighbours "
-            "all label 88 hours, but only 12 of those hours are shared between "
-            "10 and 50 (41 between 10 and 20) — the setting chooses *which* "
-            "hours count as locally unusual, not how many. That is what the "
-            "slider is for: move it and watch the set change while the count "
-            "stays put."
+            "default and it fixes the count: the share determines how many hours "
+            "are labelled, so the number of anomalies is a choice, not a "
+            "finding. **20 neighbours** is scikit-learn's default: small enough "
+            "that the density describes a local regime, large enough that one "
+            "point cannot define its own neighbourhood. Measured on the default "
+            "series, 10, 20 and 50 neighbours label the same count but share few "
+            "of the same hours — the setting chooses *which* hours count as "
+            "locally unusual, not how many."
         )
 
 
@@ -368,8 +389,9 @@ def main() -> None:
     """Render the page."""
     st.title("Weather quality")
     st.write(
-        "Outlier and anomaly detection on the hourly ERA5 area means. The "
-        "selector mirrors the Magasinstatistikk areas."
+        "Hourly ERA5 area means for 2024. The SPC tab flags hours far from the "
+        "seasonal baseline; the LOF tab flags locally unusual spells. Pick an "
+        "area and a data source."
     )
 
     left, right = st.columns([3, 2])
@@ -426,7 +448,7 @@ def main() -> None:
         )
 
     # st.tabs puts both quality checks on one page, as required by the task.
-    spc_tab, lof_tab = st.tabs(["Outlier / SPC", "Anomaly / LOF"])
+    spc_tab, lof_tab = st.tabs(["Outliers (SPC)", "Anomalies (LOF)"])
     with spc_tab:
         render_spc(weather)
     with lof_tab:
@@ -436,20 +458,18 @@ def main() -> None:
 
     with st.expander("Data and method"):
         st.write(
-            f"The weather data are precomputed for {WEATHER_YEAR}: 100 randomly "
-            "sampled locations per area, clipped to land, snapped to the 0.25° "
-            "ERA5 grid and averaged per hour. The same cells are shipped from "
-            "two sources — the open-meteo archive API and the Copernicus "
-            "Climate Data Store — and the **Data source** control switches "
-            "between them. The CDS files are built in *parity mode*: every "
-            "point is rounded to one decimal before averaging, which is what "
-            "the open-meteo API returns, so the two series are interchangeable "
-            "(≤0.017 K; precipitation identical). Raw ERA5 would instead "
+            f"The weather data are precomputed for {WEATHER_YEAR}: 100 "
+            "land-clipped locations per area, snapped to the 0.25° ERA5 grid "
+            "and averaged per hour. The same cells are shipped from two "
+            "sources — the Open-Meteo archive API and the Copernicus Climate "
+            "Data Store — and the **Data source** control switches between "
+            "them. The CDS files are built in *parity mode*: every point is "
+            "rounded to one decimal before averaging, which is what Open-Meteo "
+            "returns, so the series are interchangeable. Raw ERA5 would instead "
             "average unrounded values and put the annual precipitation total "
-            "1.1 % high. The eight selectable areas are the five electricity "
-            "price areas and the three grouped NVE precipitation regions. "
-            "Whole-country `NO 0` has no weather layer, so choose an EL or "
-            "VASS area. Reading a cache costs no API calls."
+            "about 1 % high. The eight areas are the five price areas and the "
+            "three NVE regions; the national `NO 0` aggregate has no weather "
+            "layer. Reading a cache costs no API calls."
         )
 
 

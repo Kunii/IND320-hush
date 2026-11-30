@@ -5,51 +5,39 @@ service. This module is the only place in the project that talks to it: it
 builds the query URL, decodes the SDMX-JSON 1.0 message, normalises the unit
 multiplier, and hands back an analysis-ready frame.
 
-**Why a module and not a notebook cell.** Three things about this API are easy
-to get wrong and silent when you do, so they are handled once, here, with
-tests:
+Three things about the API are easy to get wrong and silent when you do, so they
+are handled once, here, with tests:
 
 1. **The key and the query string.** The path is
    ``/EXR/{FREQ}.{BASE_CUR}.{QUOTE_CUR}.{TENOR}`` and the parameters follow a
    ``?``. An ``&`` in the wrong place is absorbed into the key as a dimension
    value, and the service answers *404 no data* rather than a syntax error —
    the same status it uses for a genuine empty window. :func:`build_url`
-   assembles the URL with ``urlencode`` and rejects a key containing
-   ``?``, ``&``, ``#`` or whitespace, so that mistake cannot be made again.
+   assembles the URL with ``urlencode`` and rejects a key containing ``?``,
+   ``&``, ``#`` or whitespace.
 2. **``UNIT_MULT`` is an exponent of ten, per series.** It is not "per one
-   unit" for every currency. Measured on 2026-11-20: USD carries ``0``
-   (``9.7525`` = 9.7525 NOK/USD) while JPY carries ``2`` (``6.1474`` = 0.0615
-   NOK/JPY) and CHF carries ``2`` (``1162.09`` = 11.6209 NOK/CHF). Reading the
-   raw number as NOK-per-unit is a 100x error for 24 of the 39 live currencies,
-   and the multiplier sits in plain sight beside the value in every export
-   format. :func:`decode` divides by it and records what it divided by.
+   unit" for every currency: USD carries ``0`` (``9.7525`` = 9.7525 NOK/USD)
+   while JPY and CHF carry ``2`` (``6.1474`` = 0.0615 NOK/JPY, ``1162.09`` =
+   11.6209 NOK/CHF). Reading the raw number as NOK-per-unit is a 100x error for
+   24 of the 39 live currencies. :func:`decode` divides by it and records what
+   it divided by.
 3. **A 404 means "no rows", not "bad URL".** An unknown currency code and a
-   request covering only a weekend produce the same status and the same
-   message. The module therefore validates currency codes against the
-   published codelist *before* the request (:data:`CURRENCY_CODES`), so a typo
-   raises a :class:`ValueError` that names the offending code instead of a
-   404 that does not.
+   request covering only a weekend produce the same status and message, so
+   :func:`_key_for` validates codes against :data:`CURRENCY_CODES` before the
+   request and raises a :class:`ValueError` that names the offending code.
 
-**What the data actually is.** For the ``B`` (business day) frequency these are
-the ECB reference rates with NOK as quote, republished after the 14:15 CET
-concertation. Verified over 225 shared business days in 2026: identical values
-on every day, and Norges Bank additionally omits the days Norway is closed but
-TARGET is open (Maundy Thursday, Ascension Day, Whit Monday). So an ECB series
-and an NB series are the same numbers minus Norwegian holidays, and
-``M``/``A`` are the plain arithmetic mean of the ``B`` observations — a monthly
-figure is not independent evidence of a daily one.
+For the ``B`` (business day) frequency these are the ECB reference rates with NOK
+as quote, republished after the 14:15 CET concertation. Measured over 225 shared
+business days in 2026: identical values every day, and Norges Bank additionally
+omits the days Norway is closed but TARGET is open. ``M``/``A`` are the
+arithmetic mean of the ``B`` observations, so a monthly figure is not independent
+evidence of a daily one.
 
-**What is populated.** ``FREQ`` declares ``A``, ``M``, ``B``, ``Q`` and ``D``,
-but only ``A``, ``M`` and ``B`` carry data; ``Q`` and ``D`` return 404 for every
-currency pair. ``TENOR`` declares twenty values but only ``SP`` (spot) is
-populated. ``QUOTE_CUR`` is always ``NOK``, so no server-side triangulation is
-possible: cross rates have to be computed by division.
-
-Two series in the currency dimension are **index numbers, not rates**:
-``TWI`` (trade-weighted krone index, "Industriens effektive valutakurs") and
-``I44`` (import-weighted index). They sit beside the real currencies in
-``CL_CURRENCY`` and have no per-unit interpretation, so they are excluded by
-default.
+``FREQ`` declares ``A``, ``M``, ``B``, ``Q`` and ``D``, but only the first three
+carry data. ``TENOR`` declares twenty values; only ``SP`` (spot) is populated.
+``QUOTE_CUR`` is always ``NOK``, so cross rates have to be computed by division.
+``TWI`` and ``I44`` sit in the currency dimension but are index numbers, not
+rates, so they are excluded by default.
 
 **Caching.** :func:`load` reads, in order: the committed EUR/USD slice
 (``data/precomputed/norges_bank/eur_usd_2015.parquet``), the parquet snapshot
@@ -59,9 +47,8 @@ graded notebook reproducible: the provider revises and appends daily, so a live
 fetch on the day of the defence would not reproduce the numbers in the written
 text.
 
-Reference: ``docs/CA4/reference/norges-bank-exr.md`` holds the measured service
-notes; the dataflow, structure and codelist endpoints are listed on
-:data:`BASE_URL`. There is no API key and no registration.
+Reference: ``docs/CA4/reference/norges-bank-exr.md``. There is no API key and no
+registration.
 """
 
 from __future__ import annotations
@@ -122,10 +109,9 @@ INDEX_CODES: frozenset[str] = frozenset({"TWI", "I44"})
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CACHE_PATH = REPO_ROOT / "data" / "cache" / "norges_bank_exr.parquet"
-# Committed slice: EUR and USD from 2015, the two series CA4 shows. It is source
-# (not generated) so a fresh clone reproduces every quoted count without a
-# network call; regenerate it with ``scratch/make_exr_slice.py`` against a fresh
-# snapshot.
+# Committed slice: EUR and USD from 2015, the two series CA4 shows. It is source,
+# not generated, so a fresh clone reproduces every quoted count without a
+# network call.
 SLICE_PATH = (
     REPO_ROOT / "data" / "precomputed" / "norges_bank" / "eur_usd_2015.parquet"
 )
@@ -208,15 +194,13 @@ def build_url(
 
     ``key`` is ``FREQ.BASE_CUR.QUOTE_CUR.TENOR`` with ``+`` for alternatives and
     an empty segment as a wildcard (``B..NOK.SP`` = every currency). Periods
-    accept ``YYYY``, ``YYYY-MM`` or ``YYYY-MM-DD``.
+    accept ``YYYY``, ``YYYY-MM`` or ``YYYY-MM-DD``. Query-string characters in
+    the key are rejected: the service would read them as dimension values and
+    answer *404 no data*.
 
     The path is ``/api/data/{dataflow}/{key}`` — the dataflow id is easy to drop
-    and the service then reads the key as the dataflow name and answers
-    *"No Dataflow exists for query"*, which looks like a bad key.
-
-    The key is checked for query-string characters first: an ``&`` or ``?``
-    smuggled into it is silently treated by the service as a dimension value
-    and returns 404 *no data*, which reads like an empty window.
+    and the service then reads the key as the dataflow name and answers *"No
+    Dataflow exists for query"*, which looks like a bad key.
     """
     if not key:
         raise ValueError("key must not be empty; use 'B..NOK.SP' for all currencies")
@@ -497,24 +481,56 @@ def pivot(frame: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _read_parquet_frame(path: Path) -> pd.DataFrame:
+    """Read one of the pinned parquet frames with parsed dates."""
+    frame = pd.read_parquet(path)
+    frame["date"] = pd.to_datetime(frame["date"])
+    return frame
+
+
+def _requested_codes(currencies: str | Iterable[str]) -> list[str]:
+    """Normalise one code or a sequence of codes to an upper-case list."""
+    codes = [currencies] if isinstance(currencies, str) else list(currencies)
+    wanted = [str(code).strip().upper() for code in codes if str(code).strip()]
+    if not wanted:
+        raise ValueError("currencies must name at least one code")
+    return wanted
+
+
 @st.cache_data(ttl=12 * 3600, show_spinner="Loading Norges Bank exchange rates...")
-def load() -> pd.DataFrame:
+def load(currencies: str | Iterable[str] | None = None) -> pd.DataFrame:
     """Return the business-day history as a long frame.
 
-    Three sources, in order: the committed EUR/USD slice (``data/precomputed``,
-    reproduces the figures in the write-up), the parquet snapshot
-    (``data/cache``, every currency, refreshed daily), and a live request. The
-    first two are pinned artifacts; only the third needs the network.
+    ``currencies=None`` keeps the pinned view: the committed EUR/USD slice
+    first (``data/precomputed``, reproduces the figures in the write-up), then
+    the parquet snapshot (``data/cache``, every currency), then a live request.
+    The first two are pinned artifacts; only the third needs the network.
+
+    Passing one code or a sequence asks for those codes. The slice holds only
+    EUR and USD, so a selection reads the snapshot instead and filters it; a
+    code the snapshot does not hold raises rather than returning a short frame.
+    With no snapshot the request goes to the service.
     """
-    if SLICE_PATH.exists():
-        frame = pd.read_parquet(SLICE_PATH)
-        frame["date"] = pd.to_datetime(frame["date"])
-        return frame
-    if CACHE_PATH.exists():
-        frame = pd.read_parquet(CACHE_PATH)
-        frame["date"] = pd.to_datetime(frame["date"])
-        return frame
-    return fetch_rates()
+    if currencies is None:
+        if SLICE_PATH.exists():
+            return _read_parquet_frame(SLICE_PATH)
+        if CACHE_PATH.exists():
+            return _read_parquet_frame(CACHE_PATH)
+        return fetch_rates()
+
+    wanted = _requested_codes(currencies)
+    if not CACHE_PATH.exists():
+        return fetch_rates(wanted)
+
+    frame = _read_parquet_frame(CACHE_PATH)
+    available = sorted(str(code) for code in frame["currency"].unique())
+    missing = [code for code in wanted if code not in available]
+    if missing:
+        raise KeyError(
+            f"Norges Bank snapshot has no {missing}; available: "
+            f"{', '.join(available)}. Run refresh_cache() for a wider snapshot."
+        )
+    return frame.loc[frame["currency"].isin(wanted)].reset_index(drop=True)
 
 
 def refresh_cache(currencies: str | Iterable[str] | None = None) -> Path:
