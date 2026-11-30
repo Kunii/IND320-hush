@@ -1,101 +1,123 @@
-# IND320 Project - RTE
+# IND320 — Data to decision
 
-## Streamlit app
+Course project in **IND320** at NMBU. The repository holds four assignments
+(CA1–CA4), the analysis notebooks, the data plumbing behind them, and the
+Streamlit app that presents the results.
 
-[Main](https://ind320-hush.streamlit.app)  
+**Streamlit app:** <https://ind320-hush.streamlit.app>
 
 ## Project parts
 
-| Part | Topic | Notebook / script | Task text |
+| Part | Topic | Notebook | Assignment text |
 |---|---|---|---|
-| CA1 | Data sources and first Streamlit app | `notebooks/CA1/Proj-P1.ipynb` | `docs/CA1/task.md` |
+| CA1 | Data sources and a first Streamlit app | `notebooks/CA1/Proj-P1.ipynb` | `docs/CA1/task.md` |
 | CA2 | Cassandra, MongoDB and ENTSO-E flows | `notebooks/CA2/Proj-P2.ipynb` | `docs/CA2/task.md` |
-| CA3 | Data quality: STL, spectrogram, SPC and LOF | `notebooks/CA3/Proj-P3.ipynb` (+ `Proj-P3.py` script) | `docs/CA3/task.md` |
+| CA3 | Data quality: STL, spectrogram, SPC and LOF | `notebooks/CA3/Proj-P3.ipynb` | `docs/CA3/task.md` |
+| CA4 | Exchange rates, forecasting, map and theming | `notebooks/CA4/Proj-P4.ipynb` | `docs/CA4/task.md` |
 
-## Repository structure
+Every notebook is committed executed, next to a self-contained HTML export of
+the same run.
+
+## Repository layout
 
 ```txt
 ├── data/
-│   ├── Y_eicCodes.csv          # ENTSO-E area codes
-│   ├── cache/                  # generated parquet/GeoJSON caches (gitignored)
-│   └── shapefiles/             # optional official NVE shapefiles (gitignored)
+│   ├── Y_eicCodes.csv             # ENTSO-E bidding-zone codes
+│   ├── precomputed/
+│   │   ├── geojson/               # map geometry: price areas, precipitation groups
+│   │   ├── magasin/               # full reservoir history, 1995–2026
+│   │   ├── norges_bank/           # EUR/USD exchange rates from 2015
+│   │   └── weather/               # hourly ERA5 area means, two sources
+│   └── shapefiles/atlas_nve/      # NVE Atlas layers the GeoJSON is built from
 │
 ├── docs/
-│   ├── CA1/                    # P1 task text and video
-│   ├── CA2/                    # P2 task text and video
-│   └── CA3/                    # P3 task text and video
-
+│   ├── CA1/, CA2/                 # assignment texts and the recordings
+│   ├── CA3/                       # assignment text, peer-review brief
+│   │   └── crs.md                 # the three coordinate reference systems
+│   └── CA4/                       # assignment text
 │
-├── notebooks/
-│   ├── CA1/Proj-P1.ipynb
-│   ├── CA2/Proj-P2.ipynb
-│   └── CA3/
-│       ├── Proj-P3.ipynb       # executed CA3 notebook (hand-in)
-│       ├── Proj-P3.html        # self-contained HTML export
-│       ├── Proj-P3.pdf         # PDF export
-│       ├── Proj-P3.py          # working CA3 analysis script
-│       └── test_proj_p3.py     # self-tests for the analysis helpers
+├── notebooks/                     # Project notebook hand-ins
+│
+├── scripts/                       # rebuild the committed data snapshots
+│   ├── build_geojson.py           #   NVE shapefiles -> data/precomputed/geojson
+│   ├── build_magasin_snapshot.py  #   NVE API -> the reservoir snapshot
+│   └── build_no3_weather.py       #   2016–2026 NO3 weather backfill
 │
 ├── src/
-│   ├── streamlit/
-│   │   └── pages/              # app pages (home, table, diag, flows)
-│   └── utils/
-│       ├── dataloader.py       # legacy P1 CSV loader, unused
-│       ├── env.py              # secret loading (.secrets or st.secrets)
-│       ├── magasin.py          # NVE Magasinstatistikk API
-│       └── mongo.py            # MongoDB access for the flows page
+│   ├── streamlit/pages/           # home, reservoir table/plot/analysis,
+│   │                              # weather quality, map, correlation, flows,
+│   │                              # exchange rates, forecast
+│   └── utils/                     # data access, analysis helpers, Plotly theme
 │
-├── .devcontainer/
-├── .gitignore
-├── .python-version
-├── LICENSE
-├── pyproject.toml
-├── uv.lock
-├── streamlit_app.py            # Streamlit entry point
+├── tests/                         # pytest suite, no network
+├── .streamlit/config.toml         # app theme
+├── pyproject.toml, uv.lock        # dependencies, pinned
+├── streamlit_app.py               # app entry point
 └── README.md
 ```
 
-## CA3 data and caching
+## Data
 
-- **Magasinstatistikk:** downloaded from the public NVE API and cached as
-  `data/cache/magasinstatistikk.parquet` (about 14.9k rows, 1995 onwards).
-- **NVE Atlas layers:** the electricity (`Budomraade`) and precipitation
-  (`NVE_Region`) layers are read from the committed shapefiles in
-  `data/shapefiles/atlas_nve/`. The ArcGIS GeoJSON export of the same layers is
-  the fallback and is cached under `data/cache/`.
-- **ERA5:** downloaded from `archive-api.open-meteo.com` and reduced to daily
-  area means while downloading. Caches include the region, interval and number
-  of sampled locations in the filename, so a small test download is never
-  reused as the full-resolution result.
-- **Open-meteo quota:** the free tier is 10,000 weighted calls per day.
-  A 1000-location area-year is several thousand calls; download one area at a
-  time and check the quota before a full multi-area run.
+Everything the app and the notebooks need at run time is committed under
+`data/precomputed/`, so a fresh clone runs offline. Generated caches
+(`data/cache/`, `data/output/`) are not tracked.
+
+- **Reservoir filling (NVE Magasinstatistikk).** A 1995–2026 snapshot,
+  regenerated with `scripts/build_magasin_snapshot.py`. The app reads it before
+  the live API, so the figures do not move under a running demo.
+- **NVE Atlas.** The electricity (`Budomráder`) and precipitation (`NVE_Region`)
+  layers are committed as shapefiles; `scripts/build_geojson.py` converts them
+  into the GeoJSON the map page draws. The app itself ships no geometry code
+  beyond reading those files.
+- **ERA5 weather.** Hourly area means for the five price areas and three
+  precipitation groups, from both the open-meteo archive API (`models=era5`) and
+  the Copernicus Climate Data Store. The CDS caches are built in *parity mode*
+  (every grid point rounded before averaging), so the two sources agree to
+  0.017 K and precipitation is identical; the **Data source** control on the
+  weather page switches between them.
+- **Exchange rates (Norges Bank).** The `EXR` dataflow — NOK per unit of a base
+  currency — as a committed EUR/USD slice from 2015, with a live refresh path for
+  the rest.
+
+The CDS licence is personal, so no key is shipped. The weather page's
+*Advanced: bring your own CDS key* panel fetches one month with the visitor's own
+key. The open-meteo quota (600 requests/minute, 5 000/hour, 10 000/day, weighted)
+is documented in the CA3 notebook, which is why the caches are precomputed
+rather than fetched per visit.
 
 ## Coordinate reference systems
 
-Three CRSs, each at a fixed boundary: **EPSG:25833** (NVE's source data),
-**EPSG:4326** (GeoJSON, open-meteo, figures) and **EPSG:3035** (equal-area
-sampling in the ERA5 precompute). The Streamlit app carries no geometry at all.
-Read [`docs/crs.md`](docs/crs.md) before touching coordinates — it records where
-each one is used, why, and the measured sampling bias that comes from getting it
-wrong.
+Three systems, each at a fixed boundary: **EPSG:25833** for NVE's source data,
+**EPSG:4326** for GeoJSON, open-meteo and figures, and **EPSG:3035** for the
+equal-area sampling in the ERA5 precompute. `docs/CA3/crs.md` records where each
+one is used and what the measured sampling bias is when it is got wrong.
+
+## Forecast
+
+`src/utils/forecast.py` builds a weekly reservoir-filling forecast from
+Magasinstatistikk, with optional weather and exchange-rate covariates. Two
+models are available — a lag regression and a River SNARIMAX — over a
+parameterised horizon; the sweep that chose the default is in the CA4 notebook.
+The default (156 weeks of reservoir history, no covariates) is the one with the
+best 26-week backtest.
 
 ## Running locally
 
 ```bash
-# Install the locked dependencies
-uv sync
-
-# Run the CA3 analysis as a script (STL + spectrogram + NO3 2024 weather)
-.venv/bin/python notebooks/CA3/Proj-P3.py
-
-# Run the analysis self-tests
-.venv/bin/python notebooks/CA3/test_proj_p3.py
-
-# Start the Streamlit app
-.venv/bin/streamlit run streamlit_app.py
+uv sync                                        # install the locked dependencies
+env -u PYTHONPATH .venv/bin/python -m pytest   # tests, no network
+.venv/bin/streamlit run streamlit_app.py       # the app
 ```
 
-The app reads MongoDB and ENTSO-E credentials through `src/utils/env.py`.
-Locally they live in `.secrets/secrets.toml` (gitignored); on Streamlit
-Community Cloud they must be entered in the app's secrets settings.
+Notebooks are generated from their `.py` source with jupytext:
+
+```bash
+uv run jupytext --to ipynb notebooks/CA4/Proj-P4.py
+```
+
+Credentials (eg. MongoDB and ENTSO-E) are read through `src/utils/env.py`: from
+`.secrets/secrets.toml` locally, or from the app's secrets settings when
+deployed. They are never committed.
+
+Dependencies are declared in `pyproject.toml` and pinned in `uv.lock`. There is
+no `requirements.txt`.

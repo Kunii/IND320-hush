@@ -1,22 +1,56 @@
 """Reservoir analysis page: STL decomposition and spectrogram in two tabs.
 
 CRS: none. The filling series is keyed by area, not by coordinate — see
-``docs/crs.md``.
+``docs/CA3/crs.md``.
 """
 
 from __future__ import annotations
 
-import matplotlib.pyplot as plt
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
+from plotly.subplots import make_subplots
 
-from src.ca3.analysis import spectrogram_analysis, stl_analysis
-from src.ca3.data import filling_series
-from src.utils.magasin import AREA_TYPES, area_numbers_for, load_all
+from src.utils import plot_theme  # noqa: F401  (sets the Plotly default template)
+
+from src.utils.analysis import spectrogram_grid, stl_components
+from src.utils.magasin import AREA_TYPES, area_numbers_for, filling_series, load_all
+
+# The map stores the three VASS groups by name; the analysis page selects them
+# by Magasinstatistikk area number.
+WATER_AREA_NUMBERS = {"East": 1, "West": 2, "North": 3}
 
 
 def render_area_selector() -> tuple[str, int]:
-    """Local selector: the P2 pages do not share an area-number selection."""
+    """Area selector, defaulting to the area picked on the map.
+
+    The map writes ``selected_area`` (for example ``NO3`` or ``East``) into
+    session state. Applying it once per change — not on every rerun — keeps the
+    selector usable: a manual choice is not overwritten until the map is clicked
+    again. Price areas map to ``EL``, the three water groups to ``VASS`` 1–3.
+    """
+    selection = st.session_state.get("selected_area")
+    if selection != st.session_state.get("_applied_area"):
+        if isinstance(selection, str) and selection in WATER_AREA_NUMBERS:
+            st.session_state["ca3_analysis_area_type"] = "VASS"
+            st.session_state["ca3_analysis_area_number_VASS"] = WATER_AREA_NUMBERS[selection]
+            st.session_state["_applied_area"] = selection
+        elif isinstance(selection, str):
+            token = selection.upper().replace(" ", "")
+            if token in {"NO", "NO0"}:
+                # NO 0 is the national aggregate; it is not EL area 0.
+                st.session_state["ca3_analysis_area_type"] = "NO"
+                st.session_state["ca3_analysis_area_number_NO"] = 0
+                st.session_state["_applied_area"] = selection
+            elif token.startswith("NO") and token[2:].isdigit():
+                number = int(token[2:])
+                if number in area_numbers_for(load_all(), "EL"):
+                    st.session_state["ca3_analysis_area_type"] = "EL"
+                    st.session_state[f"ca3_analysis_area_number_EL"] = number
+                    st.session_state["_applied_area"] = selection
+        else:
+            st.session_state["_applied_area"] = selection
+
     area_type = st.radio(
         "Area type",
         options=AREA_TYPES,
@@ -28,7 +62,7 @@ def render_area_selector() -> tuple[str, int]:
     area_number = st.selectbox(
         "Area",
         options=numbers,
-        format_func=lambda value: f"Area {int(value)}",
+        format_func=lambda value: f"{area_type} {int(value)}",
         key=f"ca3_analysis_area_number_{area_type}",
     )
     return area_type, int(area_number)
@@ -64,29 +98,48 @@ def render_stl(series) -> None:
     )
 
     try:
-        fig, result = stl_analysis(
-            series, seasonal=seasonal, trend=trend, robust=robust
-        )
-        st.pyplot(fig, width="stretch")
-        plt.close(fig)
+        components = stl_components(series, seasonal=seasonal, trend=trend, robust=robust)
     except ValueError as error:
         st.error(f"STL could not run with these parameters: {error}")
         return
 
+    fig = make_subplots(
+        rows=4, cols=1, shared_xaxes=True,
+        subplot_titles=("Observed", "Trend", "Seasonal", "Residual"),
+        vertical_spacing=0.06,
+    )
+    for row, column in enumerate(("observed", "trend", "seasonal", "resid"), start=1):
+        fig.add_trace(
+            go.Scatter(x=components.index, y=components[column], mode="lines", name=column),
+            row=row, col=1,
+        )
+    fig.update_layout(
+        height=760,
+        showlegend=False,
+        title="Weekly filling, fraction of capacity",
+    )
+    st.plotly_chart(fig, width="stretch")
+    st.caption(
+        "All four panels show the same quantity — filling as a fraction of "
+        "capacity — but each panel has its own y-scale, so compare shapes rather "
+        "than amplitudes. The trend and the annual cycle are fitted components, "
+        "not data."
+    )
+
     left, middle, right = st.columns(3)
     left.metric(
         "Trend range",
-        f"{result.trend.min():.2f} – {result.trend.max():.2f}",
+        f"{components['trend'].min():.2f} – {components['trend'].max():.2f}",
         help="Minimum and maximum of the fitted trend (filling fraction).",
     )
     middle.metric(
         "Seasonal amplitude",
-        f"{result.seasonal.max() - result.seasonal.min():.2f}",
+        f"{components['seasonal'].max() - components['seasonal'].min():.2f}",
         help="Peak-to-peak size of the fitted annual cycle.",
     )
     right.metric(
         "Residual std",
-        f"{result.resid.std():.3f}",
+        f"{components['resid'].std():.3f}",
         help="Spread left after removing trend and season.",
     )
 
@@ -97,6 +150,18 @@ def render_stl(series) -> None:
             "smooth the long-term level is. Both must be odd, and the trend "
             "window must be longer than the 52-week period. **Robust** fitting "
             "reduces the influence of exceptional weeks such as drought years."
+        )
+        st.write(
+            "**Why these defaults.** **13 weeks ≈ a quarter-year** for the "
+            "seasonal smoother: long enough to smooth the annual shape within a "
+            "year, short enough to let it drift between years. **101 weeks ≈ two "
+            "years** for the trend: it separates multi-year storage trends from "
+            "the annual cycle, and it must stay clear of the 52-week period or "
+            "the two components absorb each other (the function raises an error "
+            "if it does not). **Robust fitting** is on because single weeks can "
+            "move the series violently — early June 1995 rose 12.5 percentage "
+            "points in one week, late June 2020 11.0 — and without robust "
+            "fitting one such week bends the trend for its whole window."
         )
 
 
@@ -128,24 +193,41 @@ def render_spectrogram(series) -> None:
     )
 
     try:
-        fig, frequencies, times, power = spectrogram_analysis(
+        dates, frequencies, power_db = spectrogram_grid(
             series, window=window, overlap=overlap
         )
-        st.pyplot(fig, width="stretch")
-        plt.close(fig)
     except ValueError as error:
         st.error(f"The spectrogram could not be computed: {error}")
         return
 
+    fig = go.Figure(
+        go.Heatmap(
+            x=dates,
+            y=frequencies,
+            z=power_db,
+            colorscale=list(plot_theme.POWER_SCALE),
+            colorbar={"title": "Power [dB]", "thickness": 14},
+            hovertemplate="%{x|%Y-%m-%d}<br>%{y:.4f} cycles/week<br>%{z:.1f} dB<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        height=520,
+        title="Power by frequency and time",
+        xaxis_title="Date",
+        yaxis_title="Frequency [cycles/week]",
+    )
+    st.plotly_chart(fig, width="stretch")
+
     left, middle, right = st.columns(3)
-    left.metric("Segments", f"{len(times):,}")
+    left.metric("Segments", f"{len(dates):,}")
     middle.metric(
-        "Frequency resolution",
-        f"{frequencies[1] - frequencies[0]:.4f} cycles/week",
+        "Frequency step [cycles/week]",
+        f"{frequencies[1] - frequencies[0]:.4f}",
+        help="Distance between adjacent rows of the heat map.",
     )
     right.metric(
-        "Annual cycle",
-        "0.0192 cycles/week",
+        "Annual band [cycles/week]",
+        "0.0192",
         help="1/52: where the yearly draw-down and refill appears.",
     )
 
@@ -156,6 +238,17 @@ def render_spectrogram(series) -> None:
             "cycle; weaker bands above it are harmonics because the reservoir "
             "fills faster than it is drawn down. A longer window sharpens the "
             "frequency axis; a shorter window sharpens the time axis."
+        )
+        st.write(
+            "**Why these defaults.** **52 weeks = one year** is the shortest "
+            "window that resolves the annual cycle: the frequency resolution is "
+            "1/52 ≈ 0.0192 cycles/week, exactly the band you are looking for, "
+            "and a shorter window blurs that band into the trend. **26 weeks of "
+            "overlap = 50 %**: frequency resolution depends only on the window, "
+            "so the overlap buys a smoother time axis at the cost of compute. "
+            "The axis stops at **0.1 cycles/week** — one cycle per ten weeks — "
+            "because faster variation in a weekly reservoir series is noise that "
+            "would flatten the bands that matter."
         )
 
 
@@ -176,7 +269,7 @@ def main() -> None:
 
     st.caption(
         f"{area_type} {area_number}: {len(series):,} weekly observations. "
-        "Filling is the NVE `fyllingsgrad` fraction."
+        "Filling is NVE's filling fraction (fyllingsgrad), 0–1 of capacity."
     )
 
     # st.tabs keeps both analyses on one page, as required by the task.

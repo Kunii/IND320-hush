@@ -1,8 +1,8 @@
 """Data access for the NVE Magasinstatistikk API.
 
-The Streamlit pages import this module instead of reading ``reservoirs.csv``.
-The NVE endpoint has no date-range parameters, so the full response is cached
-once and the pages materialise only the interval selected in the UI.
+The Streamlit pages read this module instead of ``reservoirs.csv``. The NVE
+endpoint has no date-range parameters, so the full response is cached once and
+the pages materialise only the interval selected in the UI.
 """
 
 from __future__ import annotations
@@ -54,16 +54,24 @@ REQUIRED_COLUMNS = (
     *MEASUREMENT_COLUMNS,
 )
 
-# Reuse the parquet cache produced by the notebook when it exists.
+# Local parquet cache written by the notebook. Stale by nature, and only read
+# when the committed snapshot is absent.
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PARQUET_CACHE = REPO_ROOT / "data" / "cache" / "magasinstatistikk.parquet"
 
+# Committed full-history snapshot: readable offline, so a fresh clone and the
+# test run need no network.
+SNAPSHOT_PATH = (
+    REPO_ROOT
+    / "data"
+    / "precomputed"
+    / "magasin"
+    / "magasinstatistikk_1995-2026.parquet"
+)
+
 
 def _coerce_types(frame: pd.DataFrame) -> pd.DataFrame:
-    """
-    Some pre-processing.
-    Validate, type-cast and sort a Magasinstatistikk DataFrame.
-    """
+    """Validate, type-cast and sort a Magasinstatistikk DataFrame."""
     
     missing = sorted(set(REQUIRED_COLUMNS) - set(frame.columns))
     
@@ -108,26 +116,29 @@ def fetch_magasinstatistikk() -> pd.DataFrame:
     return _process_payload(response.json())
 
 
-@st.cache_data(ttl=7 * 24 * 3600, show_spinner="Loading reservoir data...")
-def load_all() -> pd.DataFrame:
+def _load_all() -> pd.DataFrame:
     """
-    Return the complete Magasinstatistikk history.
+    Load the complete Magasinstatistikk history, without the Streamlit cache.
 
-    The parquet file is preferred (it is created by the P2 notebook). If it is
-    missing, the API is called and the response is processed in the same way.
+    Precedence: the committed snapshot (full history, works offline), then the
+    notebook's local parquet cache, then the live API. Every source goes
+    through the same type coercion so the pages cannot tell them apart.
     """
-    if PARQUET_CACHE.exists():
-        return _coerce_types(pd.read_parquet(PARQUET_CACHE))
+    for path in (SNAPSHOT_PATH, PARQUET_CACHE):
+        if path.exists():
+            return _coerce_types(pd.read_parquet(path))
 
     return fetch_magasinstatistikk()
 
 
-def filter_by_months(df: pd.DataFrame, months: int) -> pd.DataFrame:
-    """
-    Keep the first ``months`` months, starting from the first month in the data.
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner="Loading reservoir data...")
+def load_all() -> pd.DataFrame:
+    """Return the complete Magasinstatistikk history (cached for the session)."""
+    return _load_all()
 
-    The endpoint is inclusive, matching the P1 ``ReservoirData`` behaviour.
-    """
+
+def filter_by_months(df: pd.DataFrame, months: int) -> pd.DataFrame:
+    """Keep the first ``months`` months of data, end month included."""
     if months < 1:
         raise ValueError("months must be at least 1")
     if "date" not in df.columns:
@@ -140,13 +151,7 @@ def filter_by_months(df: pd.DataFrame, months: int) -> pd.DataFrame:
 
 @st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
 def load_interval(months: int) -> pd.DataFrame:
-    """
-    Return only the selected download interval.
-
-    Caching is keyed on ``months``, so moving the slider gives a fast lookup
-    for intervals that have already been used while still controlling how much
-    data each page receives.
-    """
+    """Return only the selected download interval."""
     return filter_by_months(load_all(), months)
 
 
@@ -154,3 +159,24 @@ def area_numbers_for(df: pd.DataFrame, area_type: str) -> list[int]:
     """Return the area numbers associated with one area type."""
     values = df.loc[df["area_type"] == area_type, "area_number"].unique()
     return sorted(int(value) for value in values)
+
+
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
+def filling_series(area_type: str, area_number: int) -> pd.Series:
+    """Return the weekly filling series for one Magasinstatistikk area.
+
+    The index is made regular (``asfreq('7D')`` plus interpolation) because STL
+    and the spectrogram need evenly spaced weeks.
+    """
+    frame = load_all()
+    subset = frame.loc[
+        (frame["area_type"] == area_type)
+        & (frame["area_number"] == int(area_number))
+    ]
+    if subset.empty:
+        raise ValueError(f"No filling data for {area_type} {area_number}")
+
+    series = subset.set_index("date")["water_level"].sort_index()
+    series = series.asfreq("7D").interpolate()
+    series.name = f"{area_type} {area_number}"
+    return series
