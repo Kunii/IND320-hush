@@ -1,10 +1,9 @@
 # IND320 — Data to decision
 
-Course project in **IND320** at NMBU. The repository holds four assignments
-(CA1–CA4), the analysis notebooks, the data plumbing behind them, and the
-Streamlit app that presents the results.
+Course work for **IND320** at NMBU.
+The repository contains work from four assignments and their analysis notebooks + the data plumbing behind them.
 
-**Streamlit app:** <https://ind320-hush.streamlit.app>
+[Streamlit App](https://ind320-hush.streamlit.app/) · [Streamlit pre-release](https://ind320-hush-dev.streamlit.app)
 
 ## Project parts
 
@@ -30,11 +29,7 @@ the same run.
 │   │   └── weather/               # hourly ERA5 area means, two sources
 │   └── shapefiles/atlas_nve/      # NVE Atlas layers the GeoJSON is built from
 │
-├── docs/
-│   ├── CA1/, CA2/                 # assignment texts and the recordings
-│   ├── CA3/                       # assignment text, peer-review brief
-│   │   └── crs.md                 # the three coordinate reference systems
-│   └── CA4/                       # assignment text
+├── docs/                          # Relevant documents for the project
 │
 ├── notebooks/                     # Project notebook hand-ins
 │
@@ -121,3 +116,12 @@ deployed. They are never committed.
 
 Dependencies are declared in `pyproject.toml` and pinned in `uv.lock`. There is
 no `requirements.txt`.
+
+## Screencast
+
+<details>
+<summary>Watch Project Video</summary>
+
+<video src="https://github.com/Kunii/IND320-hush/raw/refs/heads/work-p4/docs/docs/CA4/Proj-P4.mp4" controls>https://github.com/Kunii/IND320-hush/raw/refs/heads/work-p4/docs/docs/CA4/Proj-P4.mp4</video>
+
+</details>
