@@ -122,6 +122,8 @@ no `requirements.txt`.
 <details>
 <summary>Watch Project Video</summary>
 
-<video src="https://github.com/Kunii/IND320-hush/raw/refs/heads/work-p4/docs/docs/CA4/Proj-P4.mp4" controls>https://github.com/Kunii/IND320-hush/raw/refs/heads/work-p4/docs/docs/CA4/Proj-P4.mp4</video>
+<video src="https://github.com/Kunii/IND320-hush/raw/refs/heads/work-p4/docs/docs/CA4/Proj-P4.mp4" controls></video>
+
+[If nothing loads](https://github.com/Kunii/IND320-hush/raw/refs/heads/work-p4/docs/docs/CA4/Proj-P4.mp4)
 
 </details>
