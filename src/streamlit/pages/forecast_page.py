@@ -148,7 +148,8 @@ def main() -> None:
             default=list(defaults["sources"]),
             format_func=lambda value: SOURCE_LABELS.get(value, value),
             help="A source contributes all of its variables; weather and rates are "
-            "coverage-checked, and missing weeks are skipped and reported.",
+            "coverage-checked. SNARIMAX learns an uncovered week without "
+            "covariates and reports the last cover; the lag model skips it.",
         )
         lags = tuple(defaults["lags"])
         if model == "lag":

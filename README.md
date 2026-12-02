@@ -1,4 +1,4 @@
-# IND320 — Data to decision
+# IND320: Data to decision
 
 Course work for **IND320** at NMBU.
 The repository contains work from four assignments and their analysis notebooks + the data plumbing behind them.
@@ -70,8 +70,8 @@ Everything the app and the notebooks need at run time is committed under
   (every grid point rounded before averaging), so the two sources agree to
   0.017 K and precipitation is identical; the **Data source** control on the
   weather page switches between them.
-- **Exchange rates (Norges Bank).** The `EXR` dataflow — NOK per unit of a base
-  currency — as a committed EUR/USD slice from 2015, with a live refresh path for
+- **Exchange rates (Norges Bank).** The `EXR` dataflow (NOK per unit of a base
+  currency) as a committed EUR/USD slice from 2015, with a live refresh path for
   the rest.
 
 The CDS licence is personal, so no key is shipped. The weather page's
@@ -91,7 +91,7 @@ one is used and what the measured sampling bias is when it is got wrong.
 
 `src/utils/forecast.py` builds a weekly reservoir-filling forecast from
 Magasinstatistikk, with optional weather and exchange-rate covariates. Two
-models are available — a lag regression and a River SNARIMAX — over a
+models are available (a lag regression and a River SNARIMAX) over a
 parameterised horizon; the sweep that chose the default is in the CA4 notebook.
 The default (156 weeks of reservoir history, no covariates) is the one with the
 best 26-week backtest.
@@ -100,8 +100,8 @@ best 26-week backtest.
 
 ```bash
 uv sync                                        # install the locked dependencies
-env -u PYTHONPATH .venv/bin/python -m pytest   # tests, no network
-.venv/bin/streamlit run streamlit_app.py       # the app
+uv run pytest                                  # tests, no network
+uv run streamlit run streamlit_app.py          # the app
 ```
 
 Notebooks are generated from their `.py` source with jupytext:
@@ -122,8 +122,8 @@ no `requirements.txt`.
 <details>
 <summary>Watch Project Video</summary>
 
-<video src="https://github.com/Kunii/IND320-hush/raw/refs/heads/work-p4/docs/docs/CA4/Proj-P4.mp4" controls></video>
+<video src="https://github.com/Kunii/IND320-hush/raw/refs/heads/main/docs/CA4/Proj-P4.mp4" controls></video>
 
-[If nothing loads](https://github.com/Kunii/IND320-hush/raw/refs/heads/work-p4/docs/docs/CA4/Proj-P4.mp4)
+[If nothing loads](https://github.com/Kunii/IND320-hush/raw/refs/heads/main/docs/CA4/Proj-P4.mp4)
 
 </details>

@@ -8,17 +8,19 @@ by the browser probe instead; the label-matching helpers are unit-tested.
 
 from __future__ import annotations
 
+import calendar
 import json
 import math
 from pathlib import Path
+from typing import cast
 
 import pandas as pd
 import pytest
 from shapely.geometry import shape
 from streamlit.testing.v1 import AppTest
 
-from src.streamlit.pages import map_page
-from src.utils import forecast, magasin
+from src.streamlit.pages import map_page, weather_quality
+from src.utils import forecast, magasin, norges_bank, weather
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PAGES = REPO_ROOT / "src" / "streamlit" / "pages"
@@ -215,6 +217,19 @@ def test_forecast_page_shows_the_divergence_error(monkeypatch):
     assert at.selectbox[0].value == forecast.DEFAULT_AREA, "the controls stay usable"
 
 
+def test_forecast_page_accepts_104_weeks():
+    """The minimum history choice must draw a forecast, not raise its guard."""
+    at = page("forecast_page.py", timeout=600)
+    at.run()
+
+    history = next(widget for widget in at.slider if widget.label == "History [weeks]")
+    history.set_value(104).run()
+
+    assert not at.exception
+    assert not at.error
+    assert at.get("plotly_chart"), "104 weeks must still draw the forecast"
+
+
 def test_forecast_lag_model_exposes_the_lag_selection():
     at = page("forecast_page.py", timeout=600)
     at.run()
@@ -256,3 +271,94 @@ def test_analysis_maps_a_country_selection_to_no():
     assert not at.exception
     assert at.radio(key="ca3_analysis_area_type").value == "NO"
     assert at.selectbox(key="ca3_analysis_area_number_NO").value == 0
+
+
+# --- Live download paths -----------------------------------------------------
+
+
+def test_weather_live_tab_downloads_with_a_stubbed_fetcher(monkeypatch):
+    """The button opens one API request and renders its result, not the cache."""
+    year, month = weather_quality.last_complete_month()
+    hours = 24 * calendar.monthrange(year, month)[1]
+    times = pd.date_range(
+        f"{year}-{month:02d}-01", periods=hours, freq="h", tz="UTC"
+    )
+    fetched = pd.DataFrame(
+        {
+            "timestamp": times,
+            "temperature_2m": 5.0,
+            "precipitation": 0.1,
+            "point_count": 100,
+        }
+    )
+    calls: list[tuple[str, int, int]] = []
+
+    def fake_fetch(area_label, fetch_year, fetch_month):
+        calls.append((area_label, fetch_year, fetch_month))
+        return fetched
+
+    monkeypatch.setattr(weather, "fetch_area_month", fake_fetch)
+
+    at = page("weather_quality.py")
+    at.run()
+    at.button(key="ca4_live_fetch").click().run()
+
+    assert not at.exception
+    assert calls == [("NO3 (EL 3)", year, month)], "one explicit fetch, default area"
+    assert any("Downloaded just now" in item.value for item in at.markdown)
+
+    metrics = {metric.label: metric.value for metric in at.metric}
+    assert metrics["Hours"] == f"{hours:,}"
+    assert metrics["Cells"] == "100"
+
+    result_key = f"ca4_live_result_NO3 (EL 3)_{year}_{month}"
+    assert at.session_state[result_key]["meta"]["source"] == "live"
+
+
+def test_exchange_rates_latest_window_downloads_the_tail(monkeypatch):
+    """The Latest window shows the fetched business days and its badge."""
+    base = norges_bank.load()
+    extra = pd.DataFrame(
+        {
+            "date": pd.to_datetime(
+                ["2026-11-23", "2026-11-24", "2026-11-23", "2026-11-24"]
+            ),
+            "currency": ["EUR", "EUR", "USD", "USD"],
+            "nok_per_unit": [10.0, 10.1, 11.0, 11.1],
+            "unit_mult": [1, 1, 1, 1],
+        }
+    )
+    combined = pd.concat([base, extra], ignore_index=True).sort_values(
+        ["currency", "date"]
+    )
+    monkeypatch.setattr(
+        norges_bank,
+        "load_latest",
+        lambda: (combined.reset_index(drop=True), 2, pd.Timestamp("2026-11-24")),
+    )
+
+    at = page("exchange_rates.py")
+    at.run()
+    at.radio[0].set_value("Latest").run()
+
+    assert not at.exception
+    assert any("2 new business days downloaded" in item.value for item in at.success)
+    assert at.get("plotly_chart"), "the tail must be charted"
+
+
+def test_reservoir_overview_refresh_reports_a_new_week(monkeypatch):
+    """The NVE button reports the comparison without swapping the page data."""
+    result = magasin.Freshness(
+        snapshot_max=cast(pd.Timestamp, pd.Timestamp("2026-11-22")),
+        live_max=cast(pd.Timestamp, pd.Timestamp("2026-11-29")),
+        new_weeks=(cast(pd.Timestamp, pd.Timestamp("2026-11-29")),),
+    )
+    monkeypatch.setattr(magasin, "freshness", lambda: result)
+
+    at = page("reservoir_overview.py")
+    at.run()
+    at.button(key="overview_refresh_nve").click().run()
+
+    assert not at.exception
+    assert any("1 new week" in item.value for item in at.success)
+    assert any("2026-11-29" in item.value for item in at.markdown)

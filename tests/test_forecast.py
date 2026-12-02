@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -94,6 +95,32 @@ def test_short_history_is_rejected():
         forecast.forecast_filling("NO3", sources=("magasin",), history_weeks=60, exog=())
 
 
+def test_snarimax_accepts_the_104_week_minimum():
+    """The seasonal model needs no lag warmup, so 104 weeks is 104 rows."""
+    result = forecast.forecast_filling(
+        "NO3",
+        model="snarimax",
+        sources=("magasin",),
+        history_weeks=104,
+        with_metrics=False,
+    )
+
+    assert len(result.mean) == 26
+    assert result.meta["training_rows"] == 104
+
+
+def test_lag_history_must_cover_the_lag_warmup():
+    """104 weeks with a 52-week lag leaves 52 rows; name the history needed."""
+    with pytest.raises(ValueError, match="at least 156 history weeks"):
+        forecast.forecast_filling(
+            "NO3",
+            model="lag",
+            sources=("magasin",),
+            history_weeks=104,
+            with_metrics=False,
+        )
+
+
 # --- Weather by area ---------------------------------------------------------
 
 
@@ -162,8 +189,14 @@ def test_weather_source_reports_its_coverage():
     )
     meta = result.meta
     assert meta["history_weeks_effective"] == 1200
-    assert meta["training_rows"] < meta["history_weeks_effective"]
+    assert meta["training_rows"] == 1200, "SNARIMAX learns every target week"
     assert meta["exog_last_observation"] is not None
+    exog = forecast._exogenous(
+        ("weather",), cast(pd.DatetimeIndex, result.history.index), area="NO3"
+    )
+    assert bool(exog["temperature"].isna().any()), (
+        "the 1,200-week window reaches before the weather cover"
+    )
     assert meta["last_observation"] == str(result.history.index[-1].date())
 
 
@@ -224,7 +257,7 @@ def test_a_source_brings_all_of_its_variables():
     )
     assert result.meta["exog"] == ("temperature", "precipitation")
     assert result.meta["exog_requested"] is None
-    assert result.meta["training_rows"] < result.meta["history_weeks_effective"] - 52
+    assert result.meta["training_rows"] == result.meta["history_weeks_effective"]
 
 
 def test_empty_exog_selects_no_variables():
@@ -233,7 +266,7 @@ def test_empty_exog_selects_no_variables():
         with_metrics=False,
     )
     assert result.meta["exog"] == ()
-    assert result.meta["training_rows"] == 1200 - 52
+    assert result.meta["training_rows"] == result.meta["history_weeks_effective"]
 
 
 def test_an_explicit_exog_list_is_respected():

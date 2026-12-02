@@ -7,8 +7,9 @@ the pages materialise only the interval selected in the UI.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 import requests
@@ -135,6 +136,70 @@ def _load_all() -> pd.DataFrame:
 def load_all() -> pd.DataFrame:
     """Return the complete Magasinstatistikk history (cached for the session)."""
     return _load_all()
+
+
+class MagasinRefreshError(RuntimeError):
+    """A readable failure while comparing the live NVE history with the snapshot."""
+
+
+@dataclass(frozen=True)
+class Freshness:
+    """What the live NVE history adds to the dates the pages analyse."""
+
+    snapshot_max: pd.Timestamp
+    live_max: pd.Timestamp
+    new_weeks: tuple[pd.Timestamp, ...]
+
+    @property
+    def count(self) -> int:
+        """Number of weeks present at NVE but not in the snapshot."""
+        return len(self.new_weeks)
+
+
+def freshness() -> Freshness:
+    """Compare the live Magasinstatistikk history with the committed snapshot.
+
+    The NVE endpoint accepts no date parameters, so the full history is
+    downloaded and only the dates after the snapshot's latest week are kept.
+    This is a read-only check: it writes no cache, does not clear (or otherwise
+    touch) the Streamlit caches, and leaves ``load_all`` — and therefore every
+    page's analysis — on the pinned snapshot.
+
+    Network, HTTP, JSON and schema problems surface as :class:`MagasinRefreshError`.
+    """
+    try:
+        snapshot = load_all()
+    except Exception as exc:  # A missing snapshot and a failed fetch both land here.
+        reason = str(exc) or type(exc).__name__
+        raise MagasinRefreshError(
+            "Could not read the committed Magasinstatistikk data: " + reason
+        ) from exc
+
+    if snapshot.empty:
+        raise MagasinRefreshError("The committed Magasinstatistikk snapshot is empty.")
+
+    try:
+        live = fetch_magasinstatistikk()
+    except Exception as exc:
+        reason = str(exc) or type(exc).__name__
+        raise MagasinRefreshError(
+            "Could not download the Magasinstatistikk history from NVE: " + reason
+        ) from exc
+
+    if live.empty:
+        raise MagasinRefreshError("NVE returned an empty Magasinstatistikk history.")
+
+    snapshot_dates = pd.DatetimeIndex(snapshot["date"].dropna())
+    live_dates = pd.DatetimeIndex(live["date"].dropna())
+    if snapshot_dates.empty or live_dates.empty:
+        raise MagasinRefreshError(
+            "The Magasinstatistikk data have no usable dates to compare."
+        )
+
+    snapshot_max = cast(pd.Timestamp, snapshot_dates.max())
+    live_max = cast(pd.Timestamp, live_dates.max())
+    new_weeks = tuple(sorted(set(live_dates[live_dates > snapshot_max])))
+    return Freshness(snapshot_max=snapshot_max, live_max=live_max, new_weeks=new_weeks)
 
 
 def filter_by_months(df: pd.DataFrame, months: int) -> pd.DataFrame:

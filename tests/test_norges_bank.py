@@ -31,6 +31,7 @@ from src.utils.norges_bank import (
     fetch_key,
     fetch_rates,
     load,
+    load_latest,
     pivot,
     to_frame,
 )
@@ -409,3 +410,227 @@ def test_load_with_codes_falls_back_to_the_service(monkeypatch, tmp_path):
 
     assert seen == [["USD"]]
     assert frame["currency"].unique().tolist() == ["USD"]
+
+
+# --- Latest window: the tail after the committed slice ---------------------
+#
+# The tail is the app's one live path, so these tests must never touch the
+# network: the pinned base is written to tmp_path, ``fetch_rates`` is replaced
+# by a stub, and "today" is pinned so nothing depends on the wall clock.
+
+
+def pinned_frame(*, end: str = "2026-11-20") -> pd.DataFrame:
+    """A two-currency pinned frame: two business days, ending on ``end``."""
+    dates = pd.bdate_range(end=end, periods=2)
+    return pd.DataFrame(
+        {
+            "date": list(dates) * 2,
+            "currency": ["EUR"] * len(dates) + ["USD"] * len(dates),
+            "nok_per_unit": [11.0, 11.1, 9.0, 9.1],
+            "unit_mult": [1] * (2 * len(dates)),
+        }
+    )
+
+
+def tail_frame(*, start: str = "2026-11-23", periods: int = 6) -> pd.DataFrame:
+    """Live rows for both currencies, one per business day from ``start``.
+
+    ``bdate_range`` gives 23-27 and 30 November 2026 — the measured answer from
+    the probe, produced here rather than hard-coded in the module.
+    """
+    dates = pd.bdate_range(start=start, periods=periods)
+    return pd.DataFrame(
+        {
+            "date": list(dates) * 2,
+            "currency": ["EUR"] * len(dates) + ["USD"] * len(dates),
+            "nok_per_unit": [100.0] * (2 * len(dates)),
+            "unit_mult": [1] * (2 * len(dates)),
+        }
+    )
+
+
+def empty_frame() -> pd.DataFrame:
+    """What ``fetch_rates`` returns for a window with no observations."""
+    return pd.DataFrame(
+        {
+            "date": pd.Series(dtype="datetime64[ns]"),
+            "currency": pd.Series(dtype="object"),
+            "nok_per_unit": pd.Series(dtype="float64"),
+            "unit_mult": pd.Series(dtype="int64"),
+        }
+    )
+
+
+@pytest.fixture
+def pinned(monkeypatch, tmp_path):
+    """A pinned slice ending 2026-11-20, with the network and today stubbed."""
+    slice_path = tmp_path / "eur_usd_2015.parquet"
+    pinned_frame().to_parquet(slice_path, index=False)
+    monkeypatch.setattr(norges_bank, "SLICE_PATH", slice_path)
+    monkeypatch.setattr(norges_bank, "CACHE_PATH", tmp_path / "absent.parquet")
+    monkeypatch.setattr(norges_bank, "_today", lambda: pd.Timestamp("2026-11-30"))
+    return slice_path
+
+
+def test_latest_tail_requests_only_the_days_after_the_slice(pinned, monkeypatch):
+    """The request starts the day after the slice ends: no history re-download."""
+    calls: list[tuple[object, dict]] = []
+
+    def fake_fetch(codes, **kwargs):
+        calls.append((codes, kwargs))
+        return tail_frame()
+
+    monkeypatch.setattr(norges_bank, "fetch_rates", fake_fetch)
+
+    frame, new_days, last_live = norges_bank.latest_tail()
+
+    assert len(calls) == 1, "one request per call"
+    codes, kwargs = calls[0]
+    assert codes == ["EUR", "USD"]
+    assert kwargs["start"] == "2026-11-21", "slice max + 1 day"
+    assert kwargs["end"] == "2026-11-30", "today"
+    assert kwargs["timeout"] == 60
+
+    assert new_days == 6
+    assert last_live == pd.Timestamp("2026-11-30")
+    assert frame["date"].max() == pd.Timestamp("2026-11-30")
+    assert len(frame) == 4 + 12  # two pinned rows per currency plus the tail
+
+
+def test_latest_tail_combined_frame_has_no_duplicate_keys(pinned, monkeypatch):
+    """A revised day replaces the slice's value instead of duplicating the key."""
+    revision = pd.DataFrame(
+        {
+            "date": [pd.Timestamp("2026-11-20")],
+            "currency": ["USD"],
+            "nok_per_unit": [99.0],
+            "unit_mult": [1],
+        }
+    )
+    live = pd.concat([tail_frame(periods=1), revision], ignore_index=True)
+    monkeypatch.setattr(norges_bank, "fetch_rates", lambda *args, **kwargs: live)
+
+    frame, new_days, last_live = norges_bank.latest_tail()
+
+    assert not frame.duplicated(subset=["date", "currency"]).any()
+    assert len(frame) == 4 + 2, "the revised day replaced a row, it did not add one"
+    revised = frame.loc[
+        (frame["date"] == pd.Timestamp("2026-11-20")) & (frame["currency"] == "USD"),
+        "nok_per_unit",
+    ]
+    assert revised.tolist() == [99.0], "the live row wins"
+    assert new_days == 1, "a revision of an existing day is not a new business day"
+    assert last_live == pd.Timestamp("2026-11-23")
+    for _, group in frame.groupby("currency"):
+        assert group["date"].is_monotonic_increasing
+    assert list(frame.columns) == ["date", "currency", "nok_per_unit", "unit_mult"]
+    assert frame["unit_mult"].dtype.kind == "i"
+
+
+def test_latest_tail_zero_new_days_returns_the_slice(pinned, monkeypatch):
+    """An empty window is zero new days, not an error and not a short frame."""
+    monkeypatch.setattr(norges_bank, "fetch_rates", lambda *args, **kwargs: empty_frame())
+
+    frame, new_days, last_live = norges_bank.latest_tail()
+
+    assert new_days == 0
+    assert last_live is None
+    assert len(frame) == 4
+    assert frame["date"].max() == pd.Timestamp("2026-11-20")
+
+
+def test_latest_tail_treats_no_data_as_zero_new_days(pinned, monkeypatch):
+    """A 404 is how the service says "nothing in this window" (e.g. a weekend)."""
+
+    def no_data(*_args, **_kwargs):
+        raise NorgesBankNoData("no data for B.EUR+USD.NOK.SP")
+
+    monkeypatch.setattr(norges_bank, "fetch_rates", no_data)
+
+    frame, new_days, last_live = norges_bank.latest_tail()
+
+    assert (new_days, last_live) == (0, None)
+    assert len(frame) == 4
+    assert frame["unit_mult"].tolist() == [1, 1, 1, 1]
+
+
+def test_latest_tail_does_not_swallow_a_request_error(pinned, monkeypatch):
+    """A 5xx is not "already current": the page needs to see it and say so."""
+
+    def broken(*_args, **_kwargs):
+        raise NorgesBankRequestError("HTTP 503 for B.EUR+USD.NOK.SP")
+
+    monkeypatch.setattr(norges_bank, "fetch_rates", broken)
+
+    with pytest.raises(NorgesBankRequestError, match="503"):
+        norges_bank.latest_tail()
+
+
+def test_latest_tail_falls_back_to_the_snapshot(monkeypatch, tmp_path):
+    """With no committed slice the tail appends to the snapshot, not to load()."""
+    snapshot = tmp_path / "snapshot.parquet"
+    pinned_frame(end="2026-11-19").to_parquet(snapshot, index=False)
+    monkeypatch.setattr(norges_bank, "SLICE_PATH", tmp_path / "absent.parquet")
+    monkeypatch.setattr(norges_bank, "CACHE_PATH", snapshot)
+    monkeypatch.setattr(norges_bank, "_today", lambda: pd.Timestamp("2026-11-30"))
+
+    seen: dict[str, str] = {}
+
+    def fake_fetch(_codes, **kwargs):
+        seen.update(kwargs)
+        return tail_frame(start="2026-11-20", periods=2)
+
+    monkeypatch.setattr(norges_bank, "fetch_rates", fake_fetch)
+
+    frame, new_days, _ = norges_bank.latest_tail()
+
+    assert seen["start"] == "2026-11-20", "the snapshot's last day + 1"
+    assert new_days == 2
+    assert frame["date"].max() == pd.Timestamp("2026-11-23")
+
+
+def test_latest_tail_makes_no_request_when_the_slice_reaches_today(pinned, monkeypatch):
+    """No valid window (start after today) means no call, not a 404 to explain."""
+    monkeypatch.setattr(norges_bank, "_today", lambda: pd.Timestamp("2026-11-20"))
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("no request should be made")
+
+    monkeypatch.setattr(norges_bank, "fetch_rates", explode)
+
+    frame, new_days, last_live = norges_bank.latest_tail()
+
+    assert (new_days, last_live) == (0, None)
+    assert len(frame) == 4
+
+
+def test_load_latest_is_cached_and_exposes_clear(monkeypatch):
+    """The page calls the cached wrapper; a repeat render must not re-request."""
+    assert hasattr(load_latest, "clear"), "tests need .clear(), like load"
+
+    calls: list[object] = []
+
+    def fake_latest(currencies=("EUR", "USD")):
+        calls.append(currencies)
+        return pinned_frame(), 0, None
+
+    monkeypatch.setattr(norges_bank, "latest_tail", fake_latest)
+
+    load_latest.clear()
+    try:
+        load_latest()
+        load_latest()
+    finally:
+        load_latest.clear()
+
+    assert len(calls) == 1, "the second call is served from the 12 h cache"
+
+
+def test_latest_window_keeps_the_pinned_default():
+    """Adding Latest must not move the default off the 5-year window."""
+    from src.streamlit.pages import exchange_rates
+
+    assert exchange_rates.LATEST in exchange_rates.WINDOWS
+    assert list(exchange_rates.WINDOWS)[2] == "5 years"
+    assert exchange_rates.WINDOWS["5 years"] == 5
+    assert exchange_rates.LATEST_BUSINESS_DAYS == 30
