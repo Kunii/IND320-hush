@@ -126,3 +126,5 @@ env -u PYTHONPATH .venv/bin/python -m pytest
 The app reads MongoDB and ENTSO-E credentials through `src/utils/env.py`.
 Locally they live in `.secrets/secrets.toml` (gitignored); on Streamlit
 Community Cloud they must be entered in the app's secrets settings.
+
+docs/CA2/Proj-P2.mp4
