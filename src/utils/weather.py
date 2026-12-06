@@ -110,7 +110,7 @@ def area_points(area_label: str) -> pd.DataFrame:
         raise FileNotFoundError(f"Missing sampled cells for {area_label}: {path.name}")
     return pd.read_parquet(path)
 
-
+@st.cache_data()
 def available_weather_sources(area_label: str, year: int = WEATHER_YEAR) -> tuple[str, ...]:
     """Sources that actually have a cache for this area and year."""
     if area_label not in WEATHER_AREAS:

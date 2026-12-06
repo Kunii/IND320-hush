@@ -25,6 +25,7 @@ from scipy.signal import spectrogram
 from sklearn.neighbors import LocalOutlierFactor
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tsa.seasonal import STL
+import streamlit as st
 
 MAD_TO_SD = 1.4826 # 1.4826 * MAD is the standard deviation for normal data
 
@@ -156,7 +157,7 @@ def spectrogram_analysis(
     fig.tight_layout()
     return fig, frequencies, times, power
 
-
+@st.cache_data()
 def spc_series(
     series: pd.Series,
     cutoff_per_year: float = 12.0,
@@ -214,7 +215,7 @@ def spc_series(
     frame.index.name = "timestamp"
     return frame, {"robust_sigma": float(sigma), "dct_coefficients_removed": int(k)}
 
-
+@st.cache_data()
 def lof_series(
     series: pd.Series,
     contamination: float = 0.01,
@@ -259,7 +260,7 @@ def lof_series(
     frame.index.name = "timestamp"
     return frame
 
-
+@st.cache_data(show_spinner=False)
 def stl_components(
     series: pd.Series,
     period: int = 52,
@@ -295,7 +296,7 @@ def stl_components(
         index=values.index,
     )
 
-
+@st.cache_data(show_spinner=False)
 def spectrogram_grid(
     series: pd.Series,
     window: int = 52,

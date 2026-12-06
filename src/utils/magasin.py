@@ -219,7 +219,7 @@ def load_interval(months: int) -> pd.DataFrame:
     """Return only the selected download interval."""
     return filter_by_months(load_all(), months)
 
-
+@st.cache_data(show_spinner=False)
 def area_numbers_for(df: pd.DataFrame, area_type: str) -> list[int]:
     """Return the area numbers associated with one area type."""
     values = df.loc[df["area_type"] == area_type, "area_number"].unique()

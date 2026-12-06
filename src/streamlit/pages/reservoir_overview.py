@@ -108,7 +108,13 @@ def main() -> None:
         st.error(f"Could not load the NVE data: {exc}")
         st.stop()
 
-    total_months = int(all_data["date"].dt.to_period("M").nunique())
+    @st.cache_data(show_spinner=False)
+    def get_total_months() -> int:
+        """Return the number of months in the full Magasinstatistikk history."""
+        return int(all_data["date"].dt.to_period("M").nunique())
+    
+    total_months = get_total_months()
+    
     months = st.slider(
         "History shown (last N months)",
         min_value=1,

@@ -56,7 +56,7 @@ ECMWF_NOTICE_URL = (
     "affecting-data-downloads-and-account-access-cds-ads-ewds-ecds/15481"
 )
 
-
+@st.cache_data()
 def _top_outliers(
     table: pd.DataFrame, column: str, label: str, unit: str, limit: int = 10
 ) -> pd.DataFrame:

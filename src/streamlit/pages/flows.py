@@ -17,7 +17,7 @@ PIE_COLORS = {"Export": plot_theme.PRIMARY, "Import": plot_theme.ACCENT}
 LINE_COLORS = {"Export": plot_theme.PRIMARY, "Import": plot_theme.ACCENT}
 MONTH_OPTIONS = tuple(range(1, 13))
 
-
+@st.cache_data()
 def latest_complete_year(years: list[int]) -> int:
     """Return the most recent year that is not the current (partial) year."""
     current_year = pd.Timestamp.now().year

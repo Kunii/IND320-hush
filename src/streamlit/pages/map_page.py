@@ -148,7 +148,7 @@ def weather_month(label: str, month: str, source: str) -> dict[str, float]:
         "precipitation": float(month_frame["precipitation"].sum()),
     }
 
-
+#@st.cache_data()
 def _centroids(collection: dict) -> list[tuple[float, float, str]]:
     """Representative lon/lat and a label for every feature.
 
@@ -168,7 +168,7 @@ def _centroids(collection: dict) -> list[tuple[float, float, str]]:
         points.append((point.x, point.y, str(label)))
     return points
 
-
+@st.cache_data()
 def _values_for(
     mode: str, month: str, source: str, prop: str, week: str | None = None
 ) -> tuple[dict, str, str]:
