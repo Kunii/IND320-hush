@@ -214,7 +214,7 @@ def filter_by_months(df: pd.DataFrame, months: int) -> pd.DataFrame:
     return df.loc[(df["date"] >= start) & (df["date"] <= end)].copy()
 
 
-@st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner="Loading reservoir data...")
 def load_interval(months: int) -> pd.DataFrame:
     """Return only the selected download interval."""
     return filter_by_months(load_all(), months)
@@ -226,7 +226,7 @@ def area_numbers_for(df: pd.DataFrame, area_type: str) -> list[int]:
     return sorted(int(value) for value in values)
 
 
-@st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner="Loading reservoir data...")
 def filling_series(area_type: str, area_number: int) -> pd.Series:
     """Return the weekly filling series for one Magasinstatistikk area.
 

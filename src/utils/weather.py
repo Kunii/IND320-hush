@@ -57,7 +57,7 @@ WEATHER_AREAS: dict[str, tuple[str, str]] = {
 }
 
 
-@st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner="Loading weather...")
 def weather_frame(
     area_label: str,
     year: int = WEATHER_YEAR,

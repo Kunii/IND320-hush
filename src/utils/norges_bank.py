@@ -641,7 +641,7 @@ def latest_tail(
     return combined, new_days, last_live
 
 
-@st.cache_data(ttl=12 * 3600, show_spinner=False)
+@st.cache_data(ttl=12 * 3600, show_spinner="Fetching data...")
 def load_latest(
     currencies: tuple[str, ...] = ("EUR", "USD"),
 ) -> tuple[pd.DataFrame, int, pd.Timestamp | None]:

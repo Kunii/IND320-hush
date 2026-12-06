@@ -70,19 +70,19 @@ def get_collection() -> Collection:
     return client[DB_NAME][COLLECTION_NAME]
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner="Loading data...")
 def get_borders() -> list[str]:
     """Return the connection codes available in the curated collection."""
     return sorted(get_collection().distinct("border"))
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner="Loading data...")
 def get_years(border: str) -> list[int]:
     """Return the years with data for one connection."""
     return sorted(get_collection().distinct("year", {"border": border}))
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner="Loading data...")
 def get_pie_totals(border: str, year: int) -> pd.DataFrame:
     """Aggregate export/import energy for one connection and year.
 
@@ -114,7 +114,7 @@ def get_pie_totals(border: str, year: int) -> pd.DataFrame:
     )
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner="Loading data...")
 def get_flows(
     border: str,
     year: int,
