@@ -96,7 +96,7 @@ uv run jupytext --to ipynb notebooks/CA4/Proj-P4.py
 <summary>Watch Project Video</summary>
 
 <video controls width="720">
-  <source src="https://raw.githubusercontent.com/Kunii/IND320-hush-stage-sync/work-p4/docs/CA4/Proj-P4.mp4" type="video/mp4">
+  <source src="https://github.com/Kunii/IND320-hush/raw/refs/heads/work-p4/docs/CA4/Proj-P4.mp4" type="video/mp4">
 </video>
 
 [Watch the video](docs/CA4/Proj-P4.mp4)
