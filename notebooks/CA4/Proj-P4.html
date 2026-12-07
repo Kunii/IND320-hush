@@ -7803,11 +7803,11 @@ a.anchor-link {
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
 <h1 id="IND320-Project-P4-%E2%80%94-Machine-Learning">IND320 Project P4 — Machine Learning<a class="anchor-link" href="#IND320-Project-P4-%E2%80%94-Machine-Learning">¶</a></h1><p>Author: Robin Torjussen Egede<br/>
-<a href="https://ind320-hush.streamlit.app">Streamlit app</a> · <a href="https://github.com/Kunii/IND320-hush/">Repository</a></p>
+<a href="https://ind320-hush.streamlit.app">Streamlit App</a> (<a href="https://ind320-hush-dev.streamlit.app">Dev App</a>) · <a href="https://github.com/Kunii/IND320-hush/">Repository</a> · <a href="https://github.com/Kunii/IND320-hush/tree/work-p4">P4 Branch</a> · <a href="https://github.com/Kunii/IND320-hush/blob/work-p4/README.md#screencast">Screencast</a></p>
 <p>Part 4 adds Norges Bank exchange rates to the sources used in parts 2 and 3.<br/>
 Shared application code lives in <code>src/utils/</code>.</p>
 <h3 id="Structure">Structure<a class="anchor-link" href="#Structure">¶</a></h3><ol>
-<li>NB EUR and USD exchange rates, live and from the committed slice.</li>
+<li>NB EUR and USD exchange rates.</li>
 <li>Timezone investigation: Magasinstatistikk, ENTSO-E, open-meteo, NB.</li>
 <li>River forecasting: NO3 reservoir filling, settings sweep, deployed horizon.</li>
 <li>Streamlit restructure: sketch and navigation.</li>
@@ -8010,7 +8010,7 @@ date
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
 <p>The normal path is <code>load()</code>.
-It reads the committed EUR/USD slice in <code>data/precomputed/norges_bank/</code> before the gitignored snapshot or a live request,
+It reads the committed EUR/USD slice in <code>data/precomputed/norges_bank/</code> before a live request,
 so the figures stay reproducible after the provider revises and appends its series.</p>
 </div>
 </div>
@@ -8102,9 +8102,8 @@ date
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<p><strong>Plot scope and units.</strong> Both series are business-day observations:</p>
-<p>weekends and Norwegian banking holidays are absent, not interpolated.
-<code>nok_per_unit</code> is already divided by <code>unit_mult</code>, so a value is NOK per currency unit.
+<p><strong>Plot scope and units.</strong> Both series are business-day observations: weekends and Norwegian banking holidays are absent, not interpolated.</p>
+<p><code>nok_per_unit</code> is already divided by <code>unit_mult</code>, so a value is NOK per currency unit.
 The cell below prints the multiplier each loaded series carries.</p>
 </div>
 </div>
@@ -8482,7 +8481,7 @@ Hourly weather is aggregated to Sunday week-ending labels (§2.5).</li>
 <li><strong>Coverage-checked sources.</strong>
 <code>sources</code> accepts <code>"magasin"</code>, <code>"weather"</code> and <code>"rates"</code>.
 Weeks without a covariate are dropped from training, and the usable row count is reported in <code>Forecast.meta</code>.
-A window that leaves too few rows raises instead of training on a short history.</li>
+A window that leaves too few rows will loudly complain and raises, instead of training on a short history.</li>
 </ul>
 </div>
 </div>
@@ -8606,8 +8605,7 @@ rows left after dropping weeks with missing covariates.</p>
 <h3 id="3.2-What-settings-are-worth-trying">3.2 What settings are worth trying<a class="anchor-link" href="#3.2-What-settings-are-worth-trying">¶</a></h3><p>Two model families, three history lengths, with and without weather: twelve
 configurations, each scored on the same three consecutive 26-week windows, one
 step at a time. Three windows matter because one season cannot separate two close
-scores. This table answers the next-week question only; §3.4 asks the question the
-page ships.</p>
+scores. This table answers the next-week question only.</p>
 </div>
 </div>
 </div>
@@ -8695,9 +8693,8 @@ is the deployed horizon.</p>
 and <code>sp</code> is the seasonal autoregressive order. River builds the seasonal lags from
 <code>range(m - 1, m * sp, m)</code>, so <code>m = 1, sp = 52</code> produces 52 consecutive
 autoregressive lags, not an annual term.</p>
-<p>The row marked <code>m=1</code> below is that configuration, kept because it is the mistake:
-a different model that happens to share a name with the default. The other rows
-are genuine seasonal terms.</p>
+<p>The row <code>m=1</code> below is that configuration mistake, kept visible.
+The other rows are genuine seasonal terms.</p>
 </div>
 </div>
 </div>
@@ -8796,7 +8793,7 @@ weeks, fits each configuration once per origin, forecasts 26 weeks and scores
 every one of them. The future covariates are the ones production uses:
 <code>forecast_filling</code> holds the last observed weather row for all 26 future weeks.
 The weather rows below therefore measure the held-weather assumption as much as
-the model, which is exactly what a user of the page gets.</p>
+the model.</p>
 </div>
 </div>
 </div>
@@ -8873,9 +8870,9 @@ snarimax            520 magasin+weather 21.217 28.288 -1.826       14           
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<p>The table has twelve rows, two models by three histories by weather on and off,
+<p>The table has two models by three histories + weather on and off,
 and it does not rank like the one-step table. For <code>snarimax</code>, weather is worse at
-every history and a longer history is worse too. The fixed lag model does the
+every history. The fixed lag model does the
 opposite on a magasin-only history: its pooled error falls as the history grows,
 and weather helps it only at 156 weeks. The 260- and 520-week lag rows are close;
 their order is not a finding.</p>
@@ -8902,11 +8899,7 @@ it on NO1 and NO5.</p>
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h3 id="3.5-Findings,-measured">3.5 Findings, measured<a class="anchor-link" href="#3.5-Findings,-measured">¶</a></h3><p>The table below is built by the cell that computes every value in it. The notebook
-does not type result numbers into markdown: a hand-typed number drifts from the
-run, and the reader cannot tell which value is current.</p>
-<p>The 2016-2026 weather span is reproducible from a fresh clone: the backfill is
-committed under <code>data/precomputed/weather</code>, not only in the gitignored cache.</p>
+<h3 id="3.5-Findings,-measured">3.5 Findings, measured<a class="anchor-link" href="#3.5-Findings,-measured">¶</a></h3><p>The table below is built programmatically. A hand-typed number can drift.</p>
 </div>
 </div>
 </div>
@@ -9286,9 +9279,9 @@ committed under <code>data/precomputed/weather</code>, not only in the gitignore
 <p>Two caveats belong with that table. The one-step numbers come from three windows
 in 2025-2026 and the ARIMA order was chosen on the same windows it is scored on,
 so the absolute error is optimistic; the ranking is the part that survives. The
-26-week numbers carry the opposite bias: 14 origins cover the recent window, but
-the weather rows there score a covariate held constant for half a year, so they
-measure the shipped assumption rather than the value of weather.</p>
+26-week numbers carry the opposite bias: 14 origins cover the recent window. However,
+the weather row score a covariate held constant for half a year, so they
+measure a shipped assumption rather than what weather adds of value.</p>
 </div>
 </div>
 </div>
@@ -9299,8 +9292,7 @@ measure the shipped assumption rather than the value of weather.</p>
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h3 id="3.6-The-chosen-default,-and-what-it-produces">3.6 The chosen default, and what it produces<a class="anchor-link" href="#3.6-The-chosen-default,-and-what-it-produces">¶</a></h3><p>The call below unpacks <code>DEFAULT_SETTINGS</code>, so the notebook shows the settings the
-app uses rather than a copy that can drift.</p>
+<h3 id="3.6-The-chosen-default,-and-what-it-produces">3.6 The chosen default, and what it produces<a class="anchor-link" href="#3.6-The-chosen-default,-and-what-it-produces">¶</a></h3><p>The call below unpacks <code>DEFAULT_SETTINGS</code>, from the streamlit app.</p>
 </div>
 </div>
 </div>
@@ -9405,7 +9397,7 @@ backtest: {'mae_pct_points': 1.208, 'rmse_pct_points': 1.596, 'bias_pct_points':
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h2 id="4.-The-Streamlit-sketch">4. The Streamlit sketch<a class="anchor-link" href="#4.-The-Streamlit-sketch">¶</a></h2><p>The navigation below is what the app implements: one home page pointing at three
+<h2 id="4.-The-Streamlit-sketch">4. The Streamlit sketch<a class="anchor-link" href="#4.-The-Streamlit-sketch">¶</a></h2><p>The streamlit redesign plan: one home page pointing at three
 groups, each group holding its pages, with the reservoir selection held in
 <code>st.session_state</code> so the map, the analyses and the forecast describe the same
 area. <code>streamlit_app.py</code> is the source of the structure.</p>
@@ -9491,12 +9483,6 @@ area. <code>streamlit_app.py</code> is the source of the structure.</p>
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<p>Two of the sketch's labels are the task's own vocabulary. The <strong>SATV</strong>, the
-seasonally adjusted temperature variations, is the high-pass signal behind the SPC
-limits on the quality page, with temperature as the default and precipitation
-selectable. <strong>Weather vs filling</strong> is the <strong>SWC</strong>, the sliding window correlation:
-a meteorological property against magazine filling, with the window length and the
-lag both selectable.</p>
 </div>
 </div>
 </div>
@@ -9532,11 +9518,6 @@ step and refusing a divergent path make the comparison usable.</p>
 <p>One backtest window became three because one 26-week window cannot separate two
 close scores, and the history window had to be pinned per origin because "156
 weeks" had silently widened for the newest fold.</p>
-<p>The pages were grouped into Reservoir, Weather and Market (§4), the table page
-became a tab in the overview, and every Matplotlib figure became Plotly under one
-theme. The map, the forecast animation, the sliding-window correlation page and
-exchange rates were added, and the area selector follows the map through
-<code>st.session_state</code>.</p>
 <p>For bonus tasks <strong>waiting time</strong> was chosen: <code>st.cache_data</code> sits on every data
 loader, and the slow ones show a named spinner. Error handling is present as well,
 but it was not specifically targeted.</p>

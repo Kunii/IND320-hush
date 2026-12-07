@@ -29,7 +29,7 @@ def _area_label(area: str) -> str:
         return f"{area} (VASS {WATER_AREAS[area]})"
     return area
 
-
+@st.cache_data()
 def _weekly_weather(area: str) -> pd.DataFrame:
     """Weekly temperature and precipitation for a price or water area."""
     label = _area_label(area)

@@ -61,13 +61,13 @@ MODE_WATER = "Water area"
 MODE_WEATHER = "Weather property"
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner="Loading data...")
 def _geojson(name: str) -> dict:
     """Read one shipped GeoJSON file."""
     return json.loads((GEOJSON_DIR / name).read_text(encoding="utf-8"))
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner="Loading data...")
 def water_areas_geojson() -> dict:
     """Dissolve the five NVE regions into the three VASS groups."""
     regions = gpd.read_file(GEOJSON_DIR / "precipitation_areas.geojson")
@@ -87,7 +87,7 @@ def water_areas_geojson() -> dict:
     return {"type": "FeatureCollection", "features": features}
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner="Loading data...")
 def country_geojson() -> dict:
     """Dissolve the five price areas into the single ``NO 0`` feature."""
     areas = gpd.read_file(GEOJSON_DIR / "electricity_areas.geojson")
@@ -106,7 +106,7 @@ def country_geojson() -> dict:
     }
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner="Loading data...")
 def filling_values(week: str | None = None) -> pd.DataFrame:
     """Weekly filling in percent for every EL, NO and VASS area at ``week``.
 
@@ -123,14 +123,14 @@ def filling_values(week: str | None = None) -> pd.DataFrame:
     return last.loc[:, ["area_type", "area_number", "date", "fill_pct"]]
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner="Loading data...")
 def week_options() -> list:
     """Every week-ending date in Magasinstatistikk, oldest first."""
     dates = pd.to_datetime(magasin.load_all()["date"]).dropna().unique()
     return list(pd.DatetimeIndex(dates).sort_values())
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner="Loading data...")
 def weather_month(label: str, month: str, source: str) -> dict[str, float]:
     """Mean temperature and total precipitation for one month, per area."""
     frame = weather.weather_frame(label, source=source)
@@ -148,7 +148,7 @@ def weather_month(label: str, month: str, source: str) -> dict[str, float]:
         "precipitation": float(month_frame["precipitation"].sum()),
     }
 
-
+#@st.cache_data()
 def _centroids(collection: dict) -> list[tuple[float, float, str]]:
     """Representative lon/lat and a label for every feature.
 
@@ -168,7 +168,7 @@ def _centroids(collection: dict) -> list[tuple[float, float, str]]:
         points.append((point.x, point.y, str(label)))
     return points
 
-
+@st.cache_data()
 def _values_for(
     mode: str, month: str, source: str, prop: str, week: str | None = None
 ) -> tuple[dict, str, str]:

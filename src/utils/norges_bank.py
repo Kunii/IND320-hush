@@ -47,6 +47,11 @@ graded notebook reproducible: the provider revises and appends daily, so a live
 fetch on the day of the defence would not reproduce the numbers in the written
 text.
 
+:func:`latest_tail` reads the same pinned base and requests only the business
+days *after* its last date, so the app can show what has been published since
+without re-downloading the history; :func:`load_latest` caches that for the
+page. Neither changes :func:`load`'s precedence.
+
 Reference: ``docs/CA4/reference/norges-bank-exr.md``. There is no API key and no
 registration.
 """
@@ -57,7 +62,7 @@ import argparse
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Protocol, Sequence
+from typing import Any, Iterable, Protocol, Sequence, cast
 from urllib.parse import quote
 
 import pandas as pd
@@ -531,6 +536,123 @@ def load(currencies: str | Iterable[str] | None = None) -> pd.DataFrame:
             f"{', '.join(available)}. Run refresh_cache() for a wider snapshot."
         )
     return frame.loc[frame["currency"].isin(wanted)].reset_index(drop=True)
+
+
+def _today() -> pd.Timestamp:
+    """Today at midnight. A function, not an inline call, so tests can pin it.
+
+    Nothing in the tail path may depend on the wall clock: a test that reads it
+    passes today and fails tomorrow.
+    """
+    return pd.Timestamp.today().normalize()
+
+
+def _base_frame() -> pd.DataFrame:
+    """The pinned history a tail is appended to: slice, snapshot, then load().
+
+    The same precedence as :func:`load`, written out so the tail never reads a
+    different base from the one the page charts.
+    """
+    if SLICE_PATH.exists():
+        return _read_parquet_frame(SLICE_PATH)
+    if CACHE_PATH.exists():
+        return _read_parquet_frame(CACHE_PATH)
+    return load()
+
+
+def latest_tail(
+    currencies: str | Iterable[str] = ("EUR", "USD"),
+    *,
+    session: HttpSession | None = None,
+    timeout: int = 60,
+) -> tuple[pd.DataFrame, int, pd.Timestamp | None]:
+    """Append the business days after the committed slice to the pinned history.
+
+    Requests **only** ``slice_max + 1 day → today``, so the call is a handful of
+    rows rather than a full history. Returns ``(frame, new_days, last_live)``:
+
+    ``frame``
+        The pinned history for ``currencies`` plus the live tail, de-duplicated
+        on ``(date, currency)`` with the live row winning. A day the provider
+        revises is therefore the provider's latest value, not the slice's.
+    ``new_days``
+        Business days returned after ``slice_max`` — weekends and Norwegian
+        holidays are absent, so an empty weekend is zero, not missing data.
+    ``last_live``
+        The last date the live request returned, or ``None`` when it returned
+        nothing.
+
+    :class:`NorgesBankNoData` is the service's answer for an empty window
+    (404, shared with an unknown code), so it is treated as zero new rows rather
+    than an error. Any other :class:`NorgesBankError` propagates: the page shows
+    it and falls back to the slice, and a caller that swallowed it would hide a
+    5xx or a malformed body behind "already current".
+
+    No Streamlit cache here: this is the testable core, wrapped by
+    :func:`load_latest` for the app.
+    """
+    wanted = _requested_codes(currencies)
+    base = _base_frame()
+    base = base.loc[base["currency"].isin(wanted)]
+    base = base.loc[:, list(FRAME_COLUMNS)].reset_index(drop=True)
+    if base.empty:
+        return base, 0, None
+
+    slice_max = cast(pd.Timestamp, base["date"].max())
+    today = _today()
+    start = slice_max + pd.Timedelta(days=1)
+    if start > today:
+        # The pinned history already reaches today; a window whose start is
+        # after its end is not a valid request, and there is nothing to add.
+        return base, 0, None
+
+    try:
+        live = fetch_rates(
+            wanted,
+            start=start.strftime("%Y-%m-%d"),
+            end=today.strftime("%Y-%m-%d"),
+            session=session,
+            timeout=timeout,
+        )
+    except NorgesBankNoData:
+        return base, 0, None
+
+    live = live.reindex(columns=list(FRAME_COLUMNS))
+    if live.empty:
+        return base, 0, None
+
+    live["date"] = pd.to_datetime(live["date"])
+    live["currency"] = live["currency"].astype(str)
+    live["nok_per_unit"] = live["nok_per_unit"].astype(float)
+    live["unit_mult"] = live["unit_mult"].astype(int)
+
+    new_days = int(live.loc[live["date"] > slice_max, "date"].nunique())
+    last_live = cast(pd.Timestamp, live["date"].max())
+
+    # keep="last": the live rows come second, so a revision of a day the slice
+    # already holds replaces the slice's value instead of duplicating the key.
+    combined = pd.concat([base, live], ignore_index=True)
+    combined = combined.drop_duplicates(subset=["date", "currency"], keep="last")
+    combined["date"] = pd.to_datetime(combined["date"])
+    combined["currency"] = combined["currency"].astype(str)
+    combined["nok_per_unit"] = combined["nok_per_unit"].astype(float)
+    combined["unit_mult"] = combined["unit_mult"].astype(int)
+    combined = combined.sort_values(["currency", "date"]).reset_index(drop=True)
+    return combined, new_days, last_live
+
+
+@st.cache_data(ttl=12 * 3600, show_spinner="Fetching data...")
+def load_latest(
+    currencies: tuple[str, ...] = ("EUR", "USD"),
+) -> tuple[pd.DataFrame, int, pd.Timestamp | None]:
+    """Cached :func:`latest_tail` for the page. ``.clear()`` works like ``load``.
+
+    The spinner is off because the page shows its own ``st.status`` around the
+    call; two waiting indicators for one request is noise. The cache lasts 12
+    hours, matching :func:`load` — the service appends daily, so a shorter TTL
+    would only re-ask for the same rows.
+    """
+    return latest_tail(currencies)
 
 
 def refresh_cache(currencies: str | Iterable[str] | None = None) -> Path:

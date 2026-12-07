@@ -18,12 +18,13 @@ hourly, so they are aggregated to week-ending-Sunday means (temperature) and sum
 **Why sources are coverage-checked.** The shipped weather caches cover 2024 only;
 the backfilled years, when present, live in ``data/cache``. A caller may ask for
 ten years of history *and* a weather covariate, and the covariate may not reach
-the last observation. Missing covariate weeks are therefore skipped when the
-model is fitted, the forecast always starts at the last target observation, and
-``Forecast.meta`` records how many weeks were usable (``training_rows``), where
-the covariate ends (``exog_last_observation``) and what was requested. A window
-that leaves too few usable weeks raises instead of quietly fitting on almost
-nothing.
+the last observation. Missing covariate weeks are never cut from the target: the
+lag model skips a week whose feature row would be incomplete, while SNARIMAX
+learns the target without covariates for that week. The forecast always starts
+at the last target observation, and ``Forecast.meta`` records how many target
+weeks were usable (``training_rows``), where the covariate ends
+(``exog_last_observation``) and what was requested. A window that leaves too few
+usable weeks raises instead of quietly fitting on almost nothing.
 
 The defaults are not folklore: :func:`sweep` measures them, and
 :data:`DEFAULT_SETTINGS` records the winner. The notebook re-runs that sweep and
@@ -745,8 +746,9 @@ def forecast_filling(
     ------
     ValueError
         Unknown model or source, an ``as_of`` date with no observation at or
-        before it, an uncovered covariate window shorter than
-        ``MIN_HISTORY_WEEKS``, or a history shorter than the largest lag.
+        before it, a requested history shorter than ``MIN_HISTORY_WEEKS``, or
+        (lag model) a window that leaves fewer than ``MIN_HISTORY_WEEKS``
+        training rows after the lag warmup.
     """
     if model not in MODELS:
         raise ValueError(f"Unknown model {model!r}; use {MODELS}")
@@ -769,16 +771,28 @@ def forecast_filling(
     )
     exog_frame = _select_exog(exog_frame, sources, exog)
 
-    # The forecast must start at the last observation, so missing covariate weeks
-    # are skipped in training rather than cutting the end off the target. What
-    # survives is reported as ``training_rows``.
-    xs, ys, stamps = _training_rows(window, lags, exog_frame)
-    minimum = max(MIN_HISTORY_WEEKS, max(lags) + 2)
-    if len(stamps) < minimum:
-        raise ValueError(
-            f"Only {len(stamps)} usable weeks for sources {tuple(sources)}; "
-            f"need {minimum}. Shorten history_weeks or drop the uncovered source."
-        )
+    # SNARIMAX learns every target week, with or without covariates, so its
+    # usable count is the window itself. The lag model needs a full warmup and
+    # complete covariates before a row exists; MIN_HISTORY_WEEKS counts those
+    # training rows, not the requested history.
+    if model == "lag":
+        _, _, stamps = _training_rows(window, lags, exog_frame)
+        minimum = max(MIN_HISTORY_WEEKS, max(lags) + 2)
+        if len(stamps) < minimum:
+            raise ValueError(
+                f"Only {len(stamps)} training weeks from a {len(window)}-week "
+                f"history with a {max(lags)}-week lag for sources {tuple(sources)}; "
+                f"need {minimum}. Use at least {minimum + max(lags)} history weeks, "
+                "shorten the lags, or drop the uncovered source."
+            )
+    else:
+        stamps = window.index
+        if len(stamps) < MIN_HISTORY_WEEKS:
+            raise ValueError(
+                f"Only {len(stamps)} usable weeks for sources {tuple(sources)}; "
+                f"need {MIN_HISTORY_WEEKS}. Use a longer history or drop the "
+                "uncovered source."
+            )
 
     if model == "lag":
         scaler, fitted = _fit_lag(window, lags, exog_frame)

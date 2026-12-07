@@ -1,4 +1,4 @@
-"""Weather quality page: SPC outliers and LOF anomalies in two tabs.
+"""Weather quality page: SPC outliers, LOF anomalies and a live download.
 
 CRS: none. ``weather_frame`` returns an area-mean time series; the coordinates
 were projected and sampled offline (EPSG:3035) — see ``docs/CA3/crs.md``.
@@ -6,9 +6,14 @@ were projected and sampled offline (EPSG:3035) — see ``docs/CA3/crs.md``.
 
 from __future__ import annotations
 
+import calendar
+import time
+from datetime import date, timedelta
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from plotly.subplots import make_subplots
 
 from src.utils import plot_theme  # noqa: F401  (sets the Plotly default template)
 
@@ -18,10 +23,25 @@ from src.utils.weather import (
     SOURCE_LABELS,
     WEATHER_AREAS,
     WEATHER_YEAR,
+    WeatherDownloadError,
     area_points,
     available_weather_sources,
+    cached_month,
+    fetch_area_month,
     weather_frame,
 )
+
+# The live tab's scope, stated once so both branches say the same thing.
+LIVE_SCOPE_CAPTION = (
+    "The SPC and LOF tabs analyse the shipped 2024 series. This tab downloads "
+    "one month from the API on request; its result is a preview and is not "
+    "used in those figures or anywhere else in the app."
+)
+
+MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
 
 # What each source is, shown under the selector.
 SOURCE_DETAIL = {
@@ -36,7 +56,7 @@ ECMWF_NOTICE_URL = (
     "affecting-data-downloads-and-account-access-cds-ads-ewds-ecds/15481"
 )
 
-
+@st.cache_data()
 def _top_outliers(
     table: pd.DataFrame, column: str, label: str, unit: str, limit: int = 10
 ) -> pd.DataFrame:
@@ -337,13 +357,9 @@ def render_cds_key_panel(area_label: str) -> None:
             "Year", min_value=1990, max_value=2025, value=WEATHER_YEAR, step=1, key="ca3_cds_year"
         )
 
-        month_names = [
-            "January", "February", "March", "April", "May", "June",
-            "July", "August", "September", "October", "November", "December",
-        ]
         month = st.selectbox(
             "Month", options=list(range(1, 13)), index=0,
-            format_func=lambda value: month_names[value - 1],
+            format_func=lambda value: MONTH_NAMES[value - 1],
             key="ca3_cds_month",
         )
 
@@ -385,13 +401,228 @@ def render_cds_key_panel(area_label: str) -> None:
                 st.rerun()
 
 
+def last_complete_month(today: date | None = None) -> tuple[int, int]:
+    """Year and month of the most recent calendar month that has ended."""
+    current = today or date.today()
+    last_day = current.replace(day=1) - timedelta(days=1)
+    return last_day.year, last_day.month
+
+
+def render_live_download(area_label: str) -> None:
+    """Render the live tab: one month from Open-Meteo, or the CDS key panel.
+
+    Nothing leaves the process until the button is pressed: the cache lookup is
+    a parquet read, and the fetch sits inside the button branch.
+    """
+    st.write(
+        "Download one month of ERA5 area means straight from the Open-Meteo "
+        "archive API. The request carries the same land-clipped cells as the "
+        "shipped cache and averages them per hour, so a month the cache also "
+        "holds is a direct check of the live path."
+    )
+
+    source_label = st.radio(
+        "Source",
+        options=("Open-Meteo", "Copernicus CDS"),
+        horizontal=True,
+        key="ca4_live_source",
+        help=(
+            "Open-Meteo needs no key and answers in about a second. "
+            "Copernicus CDS is the bring-your-own-key parity path."
+        ),
+    )
+    if source_label == "Copernicus CDS":
+        render_cds_key_panel(area_label)
+        st.caption(LIVE_SCOPE_CAPTION)
+        return
+
+    default_year, default_month = last_complete_month()
+    years = list(range(1990, default_year + 1))
+    left, right = st.columns(2)
+    year = int(
+        left.selectbox("Year", options=years, index=len(years) - 1, key="ca4_live_year")
+    )
+    month = int(
+        right.selectbox(
+            "Month",
+            options=list(range(1, 13)),
+            index=default_month - 1,
+            format_func=lambda value: MONTH_NAMES[value - 1],
+            key="ca4_live_month",
+        )
+    )
+
+    hours = 24 * calendar.monthrange(year, month)[1]
+    cached = cached_month(area_label, year, month)
+    forced = False
+    if cached is not None:
+        st.caption(
+            f"The shipped cache already holds {MONTH_NAMES[month - 1]} {year} "
+            f"({len(cached):,} hours); loading it uses no network."
+        )
+        forced = st.checkbox(
+            "Download anyway",
+            key=f"ca4_live_force_{year}_{month}",
+            help=(
+                "Ignore the cache and call the API — the only way to see the "
+                "live path for a covered month."
+            ),
+        )
+        button_label = "Download from Open-Meteo" if forced else "Load from cache"
+    else:
+        st.caption(
+            f"No shipped cache covers {MONTH_NAMES[month - 1]} {year}; "
+            "the button makes one live request."
+        )
+        button_label = "Download from Open-Meteo"
+
+    key = f"ca4_live_result_{area_label}_{year}_{month}"
+
+    if st.button(button_label, key="ca4_live_fetch"):
+        if cached is not None and not forced:
+            st.session_state[key] = {
+                "frame": cached,
+                "meta": {
+                    "source": "cache",
+                    "seconds": 0.0,
+                    "cells": int(cached["point_count"].to_numpy().max()),
+                    "forced": False,
+                    "cached": cached,
+                },
+            }
+        else:
+            cells = len(area_points(area_label))
+            frame = None
+            with st.status("Downloading from Open-Meteo…", expanded=True) as status:
+                # The page must say what is happening while it happens, so the
+                # request line is written before the call, not after.
+                st.write(
+                    f"Requesting {hours:,} hours for {cells:,} cells "
+                    f"({cells:,} weighted calls)…"
+                )
+                started = time.perf_counter()
+                try:
+                    frame = fetch_area_month(area_label, year, month)
+                except WeatherDownloadError as error:
+                    status.update(label="Download failed", state="error", expanded=True)
+                    st.error(f"Open-Meteo request failed: {error}")
+                else:
+                    elapsed = time.perf_counter() - started
+                    st.write(f"Downloaded {len(frame):,} hours in {elapsed:.2f} s")
+                    status.update(label=f"Downloaded {len(frame):,} hours", state="complete")
+                    st.session_state[key] = {
+                        "frame": frame,
+                        "meta": {
+                            "source": "live",
+                            "seconds": elapsed,
+                            "cells": cells,
+                            "forced": forced,
+                            "cached": cached,
+                        },
+                    }
+            if frame is None and cached is not None:
+                # A failed live request degrades to the shipped month rather
+                # than leaving the tab empty.
+                st.warning("Falling back to the shipped cache for this month.")
+                st.session_state[key] = {
+                    "frame": cached,
+                    "meta": {
+                        "source": "fallback",
+                        "seconds": 0.0,
+                        "cells": int(cached["point_count"].to_numpy().max()),
+                        "forced": False,
+                        "cached": cached,
+                    },
+                }
+
+    stored = st.session_state.get(key)
+    if not isinstance(stored, dict) or not isinstance(stored.get("frame"), pd.DataFrame):
+        st.caption(LIVE_SCOPE_CAPTION)
+        return
+
+    frame = stored["frame"]
+    meta = stored.get("meta", {})
+    if meta.get("source") == "cache":
+        st.markdown(
+            f"**Loaded from the shipped cache** · {meta['cells']} weighted calls · no network"
+        )
+    elif meta.get("source") == "fallback":
+        st.markdown(
+            f"**Shipped cache after a failed download** · {meta['cells']} cells · no network"
+        )
+    else:
+        st.markdown(
+            f"**Downloaded just now** · {meta['cells']} weighted calls · "
+            f"{meta['seconds']:.2f} s"
+        )
+
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(
+        go.Scatter(
+            x=frame["timestamp"],
+            y=frame["temperature_2m"],
+            mode="lines",
+            name="Temperature",
+            line={"color": plot_theme.PRIMARY},
+        ),
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Bar(
+            x=frame["timestamp"],
+            y=frame["precipitation"],
+            name="Precipitation",
+            marker={"color": plot_theme.ACCENT, "opacity": 0.55},
+        ),
+        secondary_y=True,
+    )
+    fig.update_yaxes(title_text="Temperature [°C]", secondary_y=False)
+    fig.update_yaxes(title_text="Precipitation [mm/h]", secondary_y=True, showgrid=False)
+    fig.update_layout(
+        height=480,
+        xaxis_title="Date",
+        bargap=0,
+        hovermode="x unified",
+        legend={"orientation": "h"},
+    )
+    st.plotly_chart(fig, width="stretch")
+
+    left, middle, right = st.columns(3)
+    left.metric("Hours", f"{len(frame):,}")
+    middle.metric(
+        "Date range",
+        f"{frame['timestamp'].min():%Y-%m-%d} – {frame['timestamp'].max():%Y-%m-%d}",
+    )
+    right.metric("Cells", f"{int(frame['point_count'].max()):,}")
+
+    shipped = meta.get("cached")
+    if meta.get("forced") and isinstance(shipped, pd.DataFrame):
+        merged = frame.merge(shipped, on="timestamp", suffixes=("_live", "_shipped"))
+        if not merged.empty:
+            delta_temperature = (
+                merged["temperature_2m_live"] - merged["temperature_2m_shipped"]
+            ).abs().max()
+            delta_precipitation = (
+                merged["precipitation_live"] - merged["precipitation_shipped"]
+            ).abs().max()
+            st.caption(
+                f"Live vs shipped for {MONTH_NAMES[month - 1]} {year}: "
+                f"max |Δ temperature| {delta_temperature:.3f} °C · "
+                f"max |Δ precipitation| {delta_precipitation:.3f} mm "
+                f"over {len(merged):,} hours."
+            )
+
+    st.caption(LIVE_SCOPE_CAPTION)
+
+
 def main() -> None:
     """Render the page."""
     st.title("Weather quality")
     st.write(
         "Hourly ERA5 area means for 2024. The SPC tab flags hours far from the "
-        "seasonal baseline; the LOF tab flags locally unusual spells. Pick an "
-        "area and a data source."
+        "seasonal baseline; the LOF tab flags locally unusual spells; the live "
+        "tab downloads one month from the API on request. Pick an area and a "
+        "data source."
     )
 
     left, right = st.columns([3, 2])
@@ -438,7 +669,7 @@ def main() -> None:
     st.caption(
         f"{area_label} · {SOURCE_DETAIL[source]} · ERA5 {WEATHER_YEAR} · "
         f"{len(weather):,} hourly rows · "
-        f"{points} land grid cells · no API calls at runtime"
+        f"{points} land grid cells · shipped cache, no API call on load"
     )
     if len(sources) > 1:
         st.caption(
@@ -447,14 +678,17 @@ def main() -> None:
             "change the outlier or anomaly sets."
         )
 
-    # st.tabs puts both quality checks on one page, as required by the task.
-    spc_tab, lof_tab = st.tabs(["Outliers (SPC)", "Anomalies (LOF)"])
+    # st.tabs puts both quality checks on one page, as required by the task; the
+    # live tab is the explicit, button-only network path.
+    spc_tab, lof_tab, live_tab = st.tabs(
+        ["Outliers (SPC)", "Anomalies (LOF)", "Live download"]
+    )
     with spc_tab:
         render_spc(weather)
     with lof_tab:
         render_lof(weather)
-
-    render_cds_key_panel(area_label)
+    with live_tab:
+        render_live_download(area_label)
 
     with st.expander("Data and method"):
         st.write(
