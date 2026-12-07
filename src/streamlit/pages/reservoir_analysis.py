@@ -51,6 +51,9 @@ def render_area_selector() -> tuple[str, int]:
         else:
             st.session_state["_applied_area"] = selection
 
+    if "ca3_analysis_area_type" not in st.session_state and "_saved_area_type" in st.session_state:
+        st.session_state["ca3_analysis_area_type"] = st.session_state["_saved_area_type"]
+
     area_type = st.radio(
         "Area type",
         options=AREA_TYPES,
@@ -58,13 +61,24 @@ def render_area_selector() -> tuple[str, int]:
         key="ca3_analysis_area_type",
         help="EL = price areas, NO = Norway as one area, VASS = reservoir regions.",
     )
+    
+    number_key = f"ca3_analysis_area_number_{area_type}"
+    saved_number_key = f"_saved_area_number_{area_type}"
+    
+    if number_key not in st.session_state and saved_number_key in st.session_state:
+        st.session_state[number_key] = st.session_state[saved_number_key]
+
     numbers = area_numbers_for(load_all(), area_type)
     area_number = st.selectbox(
         "Area",
         options=numbers,
         format_func=lambda value: f"{area_type} {int(value)}",
-        key=f"ca3_analysis_area_number_{area_type}",
+        key=number_key,
     )
+    
+    st.session_state["_saved_area_type"] = area_type
+    st.session_state[saved_number_key] = int(area_number)
+    
     return area_type, int(area_number)
 
 
